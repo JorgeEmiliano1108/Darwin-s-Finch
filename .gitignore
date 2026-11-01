@@ -1,12 +1,27 @@
+# Entornos y cachés
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
+
+# Artefactos de datos y resultados (regenerables, write-once por run)
 data/
 models/
 results/
+
+# Empaquetado
 *.egg-info/
-.coverage
-htmlcov/
+build/
+dist/
+
+# Repositorio de skills ajeno al proyecto
+skills-main/
+
+# Sistema
+.DS_Store
+*.orig
+*.rej
