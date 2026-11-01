@@ -1,0 +1,3 @@
+attack: fgsm
+epsilon: [0.01, 0.05, 0.10]
+iterations: 1

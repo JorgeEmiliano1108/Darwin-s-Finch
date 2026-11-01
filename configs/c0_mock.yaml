@@ -1,0 +1,16 @@
+model:
+  use_mock: true
+  num_labels: 2
+  mock_vocab_size: 32
+  mock_hidden_size: 16
+
+training:
+  optimizer: adamw
+  lr: 1.0e-3
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  grad_clip: 1.0
+  batch_size: 4
+  epochs: 1
+  patience: 2
+  use_amp: false
