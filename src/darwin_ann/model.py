@@ -262,9 +262,7 @@ def finetune_c0(
     run_dir = Path(cfg.output_dir) / cfg.run_id
     if run_dir.exists():
         if not cfg.overwrite:
-            raise FileExistsError(
-                f"El run ya existe: {run_dir}. Usa otro run_id u overwrite=True."
-            )
+            raise FileExistsError(f"El run ya existe: {run_dir}. Usa otro run_id u overwrite=True.")
         shutil.rmtree(run_dir)
 
     model.to(device)
@@ -315,8 +313,7 @@ def finetune_c0(
         if improved:
             best_val_auc = val_auc
             best_state = {
-                key: value.detach().cpu().clone()
-                for key, value in model.state_dict().items()
+                key: value.detach().cpu().clone() for key, value in model.state_dict().items()
             }
             epochs_without_improvement = 0
         else:
@@ -328,9 +325,7 @@ def finetune_c0(
                 "train_loss": float(train_loss),
                 "val_loss": float(val_loss),
                 "val_auc": float(val_auc),
-                "best_val_auc": float(best_val_auc)
-                if math.isfinite(best_val_auc)
-                else None,
+                "best_val_auc": float(best_val_auc) if math.isfinite(best_val_auc) else None,
                 "improved": improved,
             }
         )

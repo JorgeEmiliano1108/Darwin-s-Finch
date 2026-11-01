@@ -81,7 +81,7 @@ class DataConfig:
             raise ValueError("train_ratio + val_ratio + test_ratio debe ser 1.0")
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> "DataConfig":
+    def from_yaml(cls, path: str | Path) -> DataConfig:
         """Load the ``data`` section of a YAML config (or the whole document)."""
 
         payload = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
@@ -225,9 +225,7 @@ def _validate_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         valid = out[column].str.fullmatch(rf"[{_SEQUENCE_ALPHABET}]+").fillna(False)
         if not bool(valid.all()):
             bad = out.loc[~valid, column].head(3).tolist()
-            raise ValueError(
-                f"{column} contiene caracteres fuera de {_SEQUENCE_ALPHABET}: {bad}"
-            )
+            raise ValueError(f"{column} contiene caracteres fuera de {_SEQUENCE_ALPHABET}: {bad}")
 
     if (out["guide_seq"].str.len() != _GUIDE_LENGTH).any():
         raise ValueError(f"guide_seq debe tener exactamente {_GUIDE_LENGTH} nt")
@@ -247,8 +245,8 @@ def _validate_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     observed_mismatches = np.array(
         [
-            sum(guide_nt != target_nt for guide_nt, target_nt in zip(guide, target))
-            for guide, target in zip(out["guide_seq"], out["target_seq"])
+            sum(guide_nt != target_nt for guide_nt, target_nt in zip(guide, target, strict=True))
+            for guide, target in zip(out["guide_seq"], out["target_seq"], strict=True)
         ],
         dtype=np.int16,
     )
@@ -282,9 +280,7 @@ def _split_by_guide(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame
     groups = df["guide_id"].to_numpy()
     n_guides = int(df["guide_id"].nunique())
     if n_guides < 3:
-        raise ValueError(
-            "Se necesitan al menos 3 guide_id distintos para crear train/val/test"
-        )
+        raise ValueError("Se necesitan al menos 3 guide_id distintos para crear train/val/test")
 
     first = GroupShuffleSplit(
         n_splits=1,
@@ -295,9 +291,7 @@ def _split_by_guide(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame
 
     rest_df = df.iloc[rest_idx]
     if rest_df["guide_id"].nunique() < 2:
-        raise ValueError(
-            "Se necesitan más guide_id para crear val y test disjuntos"
-        )
+        raise ValueError("Se necesitan más guide_id para crear val y test disjuntos")
 
     val_fraction = cfg.val_ratio / (cfg.val_ratio + cfg.test_ratio)
     second = GroupShuffleSplit(
@@ -305,9 +299,7 @@ def _split_by_guide(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame
         train_size=val_fraction,
         random_state=cfg.seed + 1,
     )
-    val_rel_idx, test_rel_idx = next(
-        second.split(rest_df, groups=rest_df["guide_id"].to_numpy())
-    )
+    val_rel_idx, test_rel_idx = next(second.split(rest_df, groups=rest_df["guide_id"].to_numpy()))
 
     val_idx = rest_idx[val_rel_idx]
     test_idx = rest_idx[test_rel_idx]
@@ -322,9 +314,7 @@ def _split_by_guide(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame
         if split_df.empty:
             raise ValueError(f"El split {name} quedó vacío; revisa ratios y guide_id")
         if split_df["label"].nunique() < 2:
-            raise ValueError(
-                f"El split {name} no contiene ambas clases; no se puede estratificar"
-            )
+            raise ValueError(f"El split {name} no contiene ambas clases; no se puede estratificar")
 
     train_guides = set(splits["train"]["guide_id"])
     val_guides = set(splits["val"]["guide_id"])
@@ -360,7 +350,7 @@ def _write_split_artifacts(
         path = splits_dir / f"{name}.parquet"
         split_df.to_parquet(path, index=False)
         manifest["splits"][name] = {
-            "n_records": int(len(split_df)),
+            "n_records": len(split_df),
             "n_guides": int(split_df["guide_id"].nunique()),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
@@ -374,9 +364,7 @@ def _write_split_artifacts(
 
 class _CircleSeqDataset(Dataset):
     def __init__(self, encodings: Any, labels: np.ndarray, guide_ids: list[str]) -> None:
-        self.encodings = {
-            key: torch.as_tensor(value) for key, value in dict(encodings).items()
-        }
+        self.encodings = {key: torch.as_tensor(value) for key, value in dict(encodings).items()}
         self.labels = torch.as_tensor(labels, dtype=torch.long)
         self.guide_ids = list(guide_ids)
 

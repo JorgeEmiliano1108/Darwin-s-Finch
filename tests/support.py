@@ -64,13 +64,11 @@ def make_synthetic_df(
             target = list(guide)
             position = record_index % 20
             original = target[position]
-            target[position] = rng.choice(
-                [base for base in "ACGT" if base != original]
-            )
+            target[position] = rng.choice([base for base in "ACGT" if base != original])
             target_seq = "".join(target)
             mismatches = sum(
                 guide_base != target_base
-                for guide_base, target_base in zip(guide, target_seq)
+                for guide_base, target_base in zip(guide, target_seq, strict=True)
             )
 
             rows.append(

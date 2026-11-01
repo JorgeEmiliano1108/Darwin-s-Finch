@@ -49,9 +49,7 @@ def test_finetune_c0_one_epoch_saves_checkpoint(tmp_path: Path) -> None:
     assert (checkpoint / "pytorch_model.bin").exists()
     assert (checkpoint / "config.json").exists()
 
-    history = json.loads(
-        (checkpoint / "training_history.json").read_text(encoding="utf-8")
-    )
+    history = json.loads((checkpoint / "training_history.json").read_text(encoding="utf-8"))
     assert history["epochs_run"] == 1
     assert history["stopped_early"] is False
     assert isinstance(history["best_val_auc"], float)
@@ -80,8 +78,6 @@ def test_early_stopping_stops_when_val_auc_does_not_improve(
         cfg,
     )
 
-    history = json.loads(
-        (checkpoint / "training_history.json").read_text(encoding="utf-8")
-    )
+    history = json.loads((checkpoint / "training_history.json").read_text(encoding="utf-8"))
     assert history["epochs_run"] == 2
     assert history["stopped_early"] is True

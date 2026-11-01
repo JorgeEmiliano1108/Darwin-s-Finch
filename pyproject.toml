@@ -11,7 +11,36 @@ requires-python = ">=3.12,<3.13"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [
+  ".venv",
+  "skills-main",
+  "src/darwin_ann/vendor",
+  "*.md",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["darwin_ann"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+  "slow: tests that download models or need significant compute",
+]
+
+[tool.coverage.run]
+source = ["src/darwin_ann"]
+omit = ["src/darwin_ann/vendor/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+  "pragma: no cover",
+  "if __name__ == .__main__.:",
+]
