@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-11-02.
+> Última actualización: 2026-11-03.
 >
 > **Aviso:** las Fases 0 (higiene, Git, documentación y gates), 1 (C0: Data +
 > Model + configuración + runs) y 2 (Attack: FGSM/PGD nativo + caché) están
