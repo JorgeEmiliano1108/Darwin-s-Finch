@@ -19,6 +19,7 @@ from darwin_ann.data import (
     validate_circle_seq,
 )
 from darwin_ann.model import build_c0, finetune_c0
+from darwin_ann.reproducibility import seed_worker, seeded_generator, set_global_seed
 
 __all__ = [
     "AppConfig",
@@ -35,6 +36,9 @@ __all__ = [
     "load_config",
     "load_splits",
     "prepare_splits",
+    "seed_worker",
+    "seeded_generator",
+    "set_global_seed",
     "validate_circle_seq",
     "validate_exp_id",
 ]

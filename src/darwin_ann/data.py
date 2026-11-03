@@ -34,6 +34,7 @@ from darwin_ann.artifacts import (
     write_once_parquet,
 )
 from darwin_ann.config import DataConfig
+from darwin_ann.reproducibility import seed_worker, seeded_generator
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     "record_id",
@@ -537,8 +538,7 @@ def build_dataloaders(
             guide_ids=split_df["guide_id"].tolist(),
         )
 
-        generator = torch.Generator()
-        generator.manual_seed(cfg.seed + offset)
+        generator = seeded_generator(cfg.seed, offset=offset)
 
         loaders[split_name] = DataLoader(
             dataset,
@@ -546,7 +546,7 @@ def build_dataloaders(
             shuffle=split_name == "train",
             num_workers=cfg.num_workers,
             generator=generator,
-            worker_init_fn=_seed_worker,
+            worker_init_fn=seed_worker,
         )
 
     return loaders
@@ -657,9 +657,3 @@ class _CircleSeqDataset(Dataset):
         item["labels"] = self.labels[index]
         item["guide_id"] = self.guide_ids[index]
         return item
-
-
-def _seed_worker(_worker_id: int) -> None:
-    worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)
-    random.seed(worker_seed)
