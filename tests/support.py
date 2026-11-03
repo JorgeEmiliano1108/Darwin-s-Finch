@@ -9,7 +9,12 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
-from darwin_ann.data import REQUIRED_COLUMNS, DataConfig, build_dataloaders
+from darwin_ann.config import DataConfig
+from darwin_ann.data import (
+    REQUIRED_COLUMNS,
+    build_dataloaders,
+    prepare_splits,
+)
 
 
 class CharTokenizer:
@@ -31,7 +36,7 @@ class CharTokenizer:
         if isinstance(sequences, str):
             sequences = [sequences]
 
-        vocab = {"A": 1, "C": 2, "G": 3, "T": 4}
+        vocab = {"A": 1, "C": 2, "G": 3, "T": 4, "-": 5}
         rows: list[list[int]] = []
         for sequence in sequences:
             sequence = sequence[:max_length]
@@ -113,4 +118,6 @@ def make_loaders(
         n_guides=n_guides,
         records_per_guide=records_per_guide,
     )
-    return build_dataloaders(df, CharTokenizer(), make_data_config(tmp_path, **overrides))
+    cfg = make_data_config(tmp_path, **overrides)
+    splits = prepare_splits(df, cfg)
+    return build_dataloaders(splits, CharTokenizer(), cfg)

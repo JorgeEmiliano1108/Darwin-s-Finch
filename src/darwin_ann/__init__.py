@@ -10,7 +10,14 @@ from darwin_ann.config import (
     load_config,
     validate_exp_id,
 )
-from darwin_ann.data import build_dataloaders, load_circle_seq
+from darwin_ann.data import (
+    build_dataloaders,
+    generate_synthetic_circle_seq,
+    load_circle_seq,
+    load_splits,
+    prepare_splits,
+    validate_circle_seq,
+)
 from darwin_ann.model import build_c0, finetune_c0
 
 __all__ = [
@@ -23,7 +30,11 @@ __all__ = [
     "build_c0",
     "build_dataloaders",
     "finetune_c0",
+    "generate_synthetic_circle_seq",
     "load_circle_seq",
     "load_config",
+    "load_splits",
+    "prepare_splits",
+    "validate_circle_seq",
     "validate_exp_id",
 ]
