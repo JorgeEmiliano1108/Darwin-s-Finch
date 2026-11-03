@@ -1,15 +1,41 @@
-"""Unit tests for the C0 model builder and fine-tuning loop."""
+"""Contract tests for the C0 model builder, evaluation and fine-tuning."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from torch import nn
+from torch.utils.data import DataLoader
 
-from darwin_ann.model import ModelConfig, TrainConfig, build_c0, finetune_c0
+from darwin_ann.config import ModelConfig, TrainConfig
+from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0
 from tests.support import make_loaders
+
+
+def _train_config(tmp_path: Path, exp_id: str = "run-1", **overrides: object) -> TrainConfig:
+    values: dict[str, object] = {
+        "results_dir": tmp_path / "results" / "runs",
+        "weights_dir": tmp_path / "models" / "c0",
+        "exp_id": exp_id,
+        "epochs": 1,
+        "patience": 2,
+        "lr": 1e-3,
+        "use_amp": False,
+    }
+    values.update(overrides)
+    return TrainConfig(**values)  # type: ignore[arg-type]
+
+
+def _constant_loader(label: int, n: int = 4) -> DataLoader:
+    batch = {
+        "input_ids": torch.randint(1, 5, (n, 128)),
+        "attention_mask": torch.ones(n, 128, dtype=torch.long),
+        "labels": torch.full((n,), label, dtype=torch.long),
+    }
+    return DataLoader([batch], batch_size=1, collate_fn=lambda items: items[0])
 
 
 def test_build_c0_returns_two_label_classifier() -> None:
@@ -26,60 +52,110 @@ def test_build_c0_returns_two_label_classifier() -> None:
     assert outputs.logits.shape == (2, 2)
 
 
-def test_finetune_c0_one_epoch_saves_checkpoint(tmp_path: Path) -> None:
+def test_evaluate_returns_metrics(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path, n_guides=12)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+
+    result = evaluate(model, loaders["val"])
+
+    assert isinstance(result, EvalResult)
+    assert result.n_examples > 0
+    assert 0.0 <= result.auc <= 1.0
+    assert 0.0 <= result.accuracy <= 1.0
+    assert 0.0 <= result.positive_rate <= 1.0
+    assert set(result.to_dict()) == {
+        "loss",
+        "auc",
+        "accuracy",
+        "n_examples",
+        "positive_rate",
+    }
+
+
+def test_evaluate_rejects_single_class_split() -> None:
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+
+    with pytest.raises(ValueError, match="una sola clase"):
+        evaluate(model, _constant_loader(label=0))
+
+
+def test_finetune_c0_one_epoch_saves_checkpoint_and_run_artifacts(tmp_path: Path) -> None:
     loaders = make_loaders(tmp_path)
     model = build_c0(ModelConfig(use_mock=True, num_labels=2))
-    cfg = TrainConfig(
-        results_dir=tmp_path / "results",
-        weights_dir=tmp_path / "models" / "c0",
-        exp_id="run-1",
-        epochs=1,
-        patience=2,
-        lr=1e-3,
-        use_amp=False,
-    )
+    cfg = _train_config(tmp_path)
 
-    checkpoint = finetune_c0(
+    run_directory = finetune_c0(
         model,
         loaders["train"],
         loaders["val"],
         cfg,
+        test_loader=loaders["test"],
+        data_info={"splits_manifest": "sha256:abc"},
     )
 
-    assert checkpoint == tmp_path / "models" / "c0" / "run-1"
-    assert (checkpoint / "pytorch_model.bin").exists()
-    assert (checkpoint / "config.json").exists()
+    checkpoint_dir = tmp_path / "models" / "c0" / "run-1"
+    assert run_directory == tmp_path / "results" / "runs" / "run-1"
+    assert (checkpoint_dir / "pytorch_model.bin").exists()
+    assert (checkpoint_dir / "config.json").exists()
 
-    history = json.loads((checkpoint / "training_history.json").read_text(encoding="utf-8"))
+    # Weights never live in the run directory and vice versa.
+    assert not (run_directory / "pytorch_model.bin").exists()
+    assert not (checkpoint_dir / "run_manifest.json").exists()
+
+    history = json.loads((run_directory / "training_history.json").read_text(encoding="utf-8"))
     assert history["epochs_run"] == 1
     assert history["stopped_early"] is False
     assert isinstance(history["best_val_auc"], float)
     assert 0.0 <= history["best_val_auc"] <= 1.0
     assert history["history"][0]["val_auc"] == history["best_val_auc"]
 
+    metrics = json.loads((run_directory / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["split"] == "test"
+    assert 0.0 <= metrics["auc"] <= 1.0
+    assert metrics["n_examples"] > 0
 
-def test_early_stopping_stops_when_val_auc_does_not_improve(
-    tmp_path: Path,
-) -> None:
+    manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["exp_id"] == "run-1"
+    assert manifest["status"] == "success"
+    assert manifest["schema_version"] == 1
+    assert manifest["seed"] == cfg.seed
+    assert manifest["data"] == {"splits_manifest": "sha256:abc"}
+    assert manifest["model_id"] == "mock-dnabert"
+    assert manifest["weights"]["path"] == str(checkpoint_dir)
+    assert len(manifest["weights"]["sha256"]) == 64
+    assert manifest["environment"]["git_sha"]
+    assert manifest["training"]["epochs_run"] == 1
+
+    assert (run_directory / "resolved_config.yaml").exists()
+
+
+def test_finetune_c0_is_write_once_and_honours_overwrite(tmp_path: Path) -> None:
     loaders = make_loaders(tmp_path)
     model = build_c0(ModelConfig(use_mock=True, num_labels=2))
-    cfg = TrainConfig(
-        results_dir=tmp_path / "results",
-        weights_dir=tmp_path / "models" / "c0",
-        exp_id="early-stop",
-        epochs=10,
-        patience=1,
-        lr=0.0,
-        use_amp=False,
-    )
+    cfg = _train_config(tmp_path)
 
-    checkpoint = finetune_c0(
+    finetune_c0(model, loaders["train"], loaders["val"], cfg)
+
+    with pytest.raises(FileExistsError, match="ya existe"):
+        finetune_c0(model, loaders["train"], loaders["val"], cfg)
+
+    finetune_c0(
         model,
         loaders["train"],
         loaders["val"],
-        cfg,
+        _train_config(tmp_path, overwrite=True),
     )
 
-    history = json.loads((checkpoint / "training_history.json").read_text(encoding="utf-8"))
+    assert (tmp_path / "results" / "runs" / "run-1" / "run_manifest.json").exists()
+
+
+def test_early_stopping_stops_when_val_auc_does_not_improve(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(tmp_path, exp_id="early-stop", epochs=10, patience=1, lr=0.0)
+
+    run_directory = finetune_c0(model, loaders["train"], loaders["val"], cfg)
+
+    history = json.loads((run_directory / "training_history.json").read_text(encoding="utf-8"))
     assert history["epochs_run"] == 2
     assert history["stopped_early"] is True

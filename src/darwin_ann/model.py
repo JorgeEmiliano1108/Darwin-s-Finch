@@ -1,16 +1,12 @@
-"""C0 model construction and fine-tuning for DNABERT-2."""
+"""C0 model construction, evaluation and fine-tuning for DNABERT-2."""
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import math
-import platform
-import random
 import shutil
-import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +14,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-import yaml
 from sklearn.metrics import roc_auc_score
 from torch import nn
 from torch.utils.data import DataLoader
@@ -27,9 +22,16 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
-from darwin_ann.config import ModelConfig, TrainConfig
-
-_GENOARMORY_SOURCE = "vendored:efa462d93fda6cd8b473dd830ac50d969831662d"
+from darwin_ann.artifacts import write_once_json, write_once_yaml
+from darwin_ann.config import AppConfig, ModelConfig, TrainConfig
+from darwin_ann.reproducibility import set_global_seed
+from darwin_ann.runs import (
+    build_run_manifest,
+    run_dir,
+    weights_dir,
+    write_metrics,
+    write_run_manifest,
+)
 
 
 class _MockDNABERT(nn.Module):
@@ -93,6 +95,38 @@ class _MockDNABERT(nn.Module):
         )
 
 
+@dataclass(frozen=True)
+class EvalResult:
+    """Evaluation metrics for one split."""
+
+    loss: float
+    auc: float
+    accuracy: float
+    n_examples: int
+    positive_rate: float
+
+    def __post_init__(self) -> None:
+        if self.n_examples <= 0:
+            raise ValueError("n_examples debe ser mayor que 0")
+        if not 0.0 <= self.auc <= 1.0:
+            raise ValueError("auc debe estar en [0, 1]")
+        if not 0.0 <= self.accuracy <= 1.0:
+            raise ValueError("accuracy debe estar en [0, 1]")
+        if not 0.0 <= self.positive_rate <= 1.0:
+            raise ValueError("positive_rate debe estar en [0, 1]")
+        if not math.isfinite(self.loss) or self.loss < 0:
+            raise ValueError("loss debe ser finita y no negativa")
+
+    def to_dict(self) -> dict[str, float | int]:
+        return {
+            "loss": self.loss,
+            "auc": self.auc,
+            "accuracy": self.accuracy,
+            "n_examples": self.n_examples,
+            "positive_rate": self.positive_rate,
+        }
+
+
 def build_c0(cfg: ModelConfig) -> nn.Module:
     """Build the C0 binary classifier.
 
@@ -128,28 +162,100 @@ def build_c0(cfg: ModelConfig) -> nn.Module:
     return model
 
 
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    device: str | torch.device = "auto",
+) -> EvalResult:
+    """Evaluate a model on one split.
+
+    A split with a single class is an error: AUC is undefined, and silently
+    reporting ``0.0`` would hide a broken split or a broken label pipeline.
+    """
+
+    resolved = _resolve_device(device) if isinstance(device, str) else device
+    model.to(resolved)
+    model.eval()
+    logits_parts: list[torch.Tensor] = []
+    label_parts: list[torch.Tensor] = []
+    total_loss = 0.0
+    total_examples = 0
+
+    with torch.no_grad():
+        for batch in loader:
+            input_ids, attention_mask, labels = _batch_to_device(batch, resolved)
+            outputs = model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                labels=labels,
+            )
+            loss = outputs.loss
+            if loss is None:
+                loss = F.cross_entropy(outputs.logits, labels)
+
+            logits_parts.append(outputs.logits.detach().cpu())
+            label_parts.append(labels.detach().cpu())
+            batch_size = int(labels.size(0))
+            total_loss += float(loss.detach().item()) * batch_size
+            total_examples += batch_size
+
+    if total_examples == 0:
+        raise ValueError("El split de evaluación está vacío")
+
+    logits = torch.cat(logits_parts, dim=0)
+    labels = torch.cat(label_parts, dim=0)
+    probabilities = torch.softmax(logits, dim=-1)[:, 1].float().numpy()
+    label_array = labels.numpy()
+
+    unique_labels = np.unique(label_array)
+    if unique_labels.size < 2:
+        raise ValueError(
+            "El split de evaluación contiene una sola clase "
+            f"({unique_labels.tolist()}); no se puede calcular ROC-AUC"
+        )
+
+    predictions = logits.argmax(dim=-1).numpy()
+    return EvalResult(
+        loss=total_loss / total_examples,
+        auc=float(roc_auc_score(label_array, probabilities)),
+        accuracy=float((predictions == label_array).mean()),
+        n_examples=total_examples,
+        positive_rate=float(label_array.mean()),
+    )
+
+
 def finetune_c0(
     model: nn.Module,
     train_loader: DataLoader,
     val_loader: DataLoader,
     cfg: TrainConfig,
+    *,
+    app_config: AppConfig | None = None,
+    test_loader: DataLoader | None = None,
+    data_info: dict[str, Any] | None = None,
 ) -> Path:
     """Fine-tune C0 with early stopping on validation AUC.
 
-    Returns the run directory containing the best checkpoint, resolved config,
-    training history and run manifest.
+    Returns ``results/runs/{exp_id}``. Weights live under
+    ``models/{model}/{exp_id}``; the manifest, metrics and history live under
+    the returned run directory.
     """
 
     if len(train_loader) == 0:
         raise ValueError("train_loader no contiene batches")
 
-    _set_seed(cfg.seed)
+    set_global_seed(cfg.seed)
     device = _resolve_device(cfg.device)
-    run_dir = Path(cfg.weights_dir) / cfg.exp_id
-    if run_dir.exists():
-        if not cfg.overwrite:
-            raise FileExistsError(f"El run ya existe: {run_dir}. Usa otro run_id u overwrite=True.")
-        shutil.rmtree(run_dir)
+    directory = run_dir(cfg)
+    checkpoint_dir = weights_dir(cfg)
+
+    for existing in (directory, checkpoint_dir):
+        if existing.exists():
+            if not cfg.overwrite:
+                raise FileExistsError(
+                    f"El run ya existe: {existing}. Usa otro exp_id u overwrite=True."
+                )
+            shutil.rmtree(existing)
 
     model.to(device)
     trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
@@ -176,6 +282,7 @@ def finetune_c0(
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp) if use_amp else None
 
     best_val_auc = float("-inf")
+    best_val_loss = float("inf")
     best_state: dict[str, torch.Tensor] | None = None
     epochs_without_improvement = 0
     stopped_early = False
@@ -193,11 +300,12 @@ def finetune_c0(
             use_amp=use_amp,
             amp_dtype=amp_dtype,
         )
-        val_auc, val_loss = _evaluate(model, val_loader, device)
+        val_result = evaluate(model, val_loader, device)
 
-        improved = math.isfinite(val_auc) and val_auc > best_val_auc + cfg.min_delta
+        improved = math.isfinite(val_result.auc) and (val_result.auc > best_val_auc + cfg.min_delta)
         if improved:
-            best_val_auc = val_auc
+            best_val_auc = val_result.auc
+            best_val_loss = val_result.loss
             best_state = {
                 key: value.detach().cpu().clone() for key, value in model.state_dict().items()
             }
@@ -209,8 +317,9 @@ def finetune_c0(
             {
                 "epoch": epoch,
                 "train_loss": float(train_loss),
-                "val_loss": float(val_loss),
-                "val_auc": float(val_auc),
+                "val_loss": val_result.loss,
+                "val_auc": val_result.auc,
+                "val_accuracy": val_result.accuracy,
                 "best_val_auc": float(best_val_auc) if math.isfinite(best_val_auc) else None,
                 "improved": improved,
             }
@@ -222,26 +331,42 @@ def finetune_c0(
 
     if best_state is not None:
         model.load_state_dict(best_state)
-    else:
-        best_val_auc = float(history[-1]["val_auc"]) if history else 0.0
+    elif history:
+        best_val_auc = float(history[-1]["val_auc"])
+        best_val_loss = float(history[-1]["val_loss"])
 
     history_payload = {
         "epochs_requested": cfg.epochs,
         "epochs_run": len(history),
         "stopped_early": stopped_early,
         "best_val_auc": float(best_val_auc),
+        "best_val_loss": float(best_val_loss),
         "history": history,
     }
 
-    _save_checkpoint(
+    evaluation_loader = test_loader if test_loader is not None else val_loader
+    evaluation_split = "test" if test_loader is not None else "val"
+    eval_result = evaluate(model, evaluation_loader, device)
+
+    _save_weights(model, checkpoint_dir, cfg)
+    _write_run_artifacts(
+        directory=directory,
+        checkpoint_dir=checkpoint_dir,
         model=model,
-        run_dir=run_dir,
         cfg=cfg,
-        device=device,
+        app_config=app_config,
         history_payload=history_payload,
+        metrics_payload={
+            "split": evaluation_split,
+            **eval_result.to_dict(),
+            "best_val_auc": float(best_val_auc),
+            "best_val_loss": float(best_val_loss),
+        },
+        data_info=data_info or {},
+        device=device,
         use_amp=use_amp,
     )
-    return run_dir
+    return directory
 
 
 def _train_one_epoch(
@@ -293,49 +418,6 @@ def _train_one_epoch(
     return total_loss / max(total_examples, 1)
 
 
-def _evaluate(
-    model: nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-) -> tuple[float, float]:
-    model.eval()
-    logits_parts: list[torch.Tensor] = []
-    label_parts: list[torch.Tensor] = []
-    total_loss = 0.0
-    total_examples = 0
-
-    with torch.no_grad():
-        for batch in loader:
-            input_ids, attention_mask, labels = _batch_to_device(batch, device)
-            outputs = model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                labels=labels,
-            )
-            loss = outputs.loss
-            if loss is None:
-                loss = F.cross_entropy(outputs.logits, labels)
-
-            logits_parts.append(outputs.logits.detach().cpu())
-            label_parts.append(labels.detach().cpu())
-            batch_size = int(labels.size(0))
-            total_loss += float(loss.detach().item()) * batch_size
-            total_examples += batch_size
-
-    if not logits_parts:
-        return 0.0, 0.0
-
-    logits = torch.cat(logits_parts, dim=0)
-    labels = torch.cat(label_parts, dim=0)
-    probabilities = torch.softmax(logits, dim=-1)[:, 1].float().numpy()
-    try:
-        val_auc = float(roc_auc_score(labels.numpy(), probabilities))
-    except ValueError:
-        val_auc = 0.0
-
-    return val_auc, total_loss / max(total_examples, 1)
-
-
 def _batch_to_device(
     batch: dict[str, Any],
     device: torch.device,
@@ -361,98 +443,108 @@ def _resolve_device(device: str) -> torch.device:
     return resolved
 
 
-def _set_seed(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-
-
-def _save_checkpoint(
-    *,
-    model: nn.Module,
-    run_dir: Path,
-    cfg: TrainConfig,
-    device: torch.device,
-    history_payload: dict[str, Any],
-    use_amp: bool,
-) -> None:
-    run_dir.mkdir(parents=True, exist_ok=True)
+def _save_weights(model: nn.Module, checkpoint_dir: Path, cfg: TrainConfig) -> None:
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     if hasattr(model, "save_pretrained"):
         try:
-            model.save_pretrained(run_dir, safe_serialization=False)
+            model.save_pretrained(checkpoint_dir, safe_serialization=False)
         except TypeError:
-            model.save_pretrained(run_dir)
+            model.save_pretrained(checkpoint_dir)
     else:
-        torch.save(model.state_dict(), run_dir / "pytorch_model.bin")
+        torch.save(model.state_dict(), checkpoint_dir / "pytorch_model.bin")
 
-    if not (run_dir / "pytorch_model.bin").exists():
-        torch.save(model.state_dict(), run_dir / "pytorch_model.bin")
+    if not (checkpoint_dir / "pytorch_model.bin").exists():
+        torch.save(model.state_dict(), checkpoint_dir / "pytorch_model.bin")
 
     model_config = _config_to_dict(model.config)
-    (run_dir / "config.json").write_text(
+    (checkpoint_dir / "config.json").write_text(
         json.dumps(model_config, indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
-    )
-
-    (run_dir / "training_history.json").write_text(
-        json.dumps(history_payload, indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
-    )
-
-    resolved_config = {
-        "training": {
-            key: str(value) if isinstance(value, Path) else value
-            for key, value in asdict(cfg).items()
-        },
-        "model": model_config,
-    }
-    (run_dir / "resolved_config.yaml").write_text(
-        yaml.safe_dump(resolved_config, sort_keys=True),
         encoding="utf-8",
     )
 
     if cfg.tokenizer_dir is not None and cfg.tokenizer_dir.exists():
         shutil.copytree(
             cfg.tokenizer_dir,
-            run_dir / "tokenizer",
+            checkpoint_dir / "tokenizer",
             dirs_exist_ok=True,
         )
 
-    manifest = {
-        "run_id": cfg.exp_id,
-        "run_dir": str(run_dir),
-        "model_id": getattr(model.config, "_name_or_path", None)
-        or getattr(model.config, "model_type", None),
-        "seed": cfg.seed,
-        "device": str(device),
-        "optimizer": cfg.optimizer,
-        "lr": cfg.lr,
-        "weight_decay": cfg.weight_decay,
-        "epochs_requested": history_payload["epochs_requested"],
-        "epochs_run": history_payload["epochs_run"],
-        "stopped_early": history_payload["stopped_early"],
-        "best_val_auc": history_payload["best_val_auc"],
-        "patience": cfg.patience,
-        "min_delta": cfg.min_delta,
-        "grad_clip": cfg.grad_clip,
-        "use_amp": use_amp,
-        "torch_version": torch.__version__,
-        "python_version": platform.python_version(),
-        "git_sha": _git_sha(),
-        "requirements_lock_sha256": _sha256_file(
-            Path(__file__).resolve().parents[2] / "requirements.lock"
-        ),
-        "genoarmory_source": _GENOARMORY_SOURCE,
-    }
-    (run_dir / "run_manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
+
+def _write_run_artifacts(
+    *,
+    directory: Path,
+    checkpoint_dir: Path,
+    model: nn.Module,
+    cfg: TrainConfig,
+    app_config: AppConfig | None,
+    history_payload: dict[str, Any],
+    metrics_payload: dict[str, Any],
+    data_info: dict[str, Any],
+    device: torch.device,
+    use_amp: bool,
+) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    model_id, model_revision = _model_identity(model, app_config)
+    resolved_config = (
+        app_config.to_dict()
+        if app_config is not None
+        else {
+            "training": _jsonable(asdict(cfg)),
+            "model": _config_to_dict(model.config),
+        }
     )
+
+    write_once_yaml(directory / "resolved_config.yaml", resolved_config)
+    write_once_json(directory / "training_history.json", history_payload)
+    write_metrics(directory, metrics_payload)
+
+    manifest = build_run_manifest(
+        exp_id=cfg.exp_id,
+        model_id=model_id,
+        model_revision=model_revision,
+        seed=cfg.seed,
+        config=resolved_config,
+        data=data_info,
+        training={
+            "device": str(device),
+            "optimizer": cfg.optimizer,
+            "lr": cfg.lr,
+            "weight_decay": cfg.weight_decay,
+            "epochs_requested": history_payload["epochs_requested"],
+            "epochs_run": history_payload["epochs_run"],
+            "stopped_early": history_payload["stopped_early"],
+            "best_val_auc": history_payload["best_val_auc"],
+            "patience": cfg.patience,
+            "min_delta": cfg.min_delta,
+            "grad_clip": cfg.grad_clip,
+            "use_amp": use_amp,
+        },
+        metrics=metrics_payload,
+        weights_path=checkpoint_dir,
+    )
+    write_run_manifest(directory, manifest)
+
+
+def _model_identity(
+    model: nn.Module,
+    app_config: AppConfig | None,
+) -> tuple[str, str | None]:
+    if app_config is not None:
+        return app_config.model.model_id, app_config.model.revision
+    config = model.config
+    model_id = getattr(config, "_name_or_path", None) or getattr(config, "model_type", "unknown")
+    return str(model_id), None
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
 
 
 def _config_to_dict(config: Any) -> dict[str, Any]:
@@ -461,28 +553,3 @@ def _config_to_dict(config: Any) -> dict[str, Any]:
     if hasattr(config, "__dict__"):
         return dict(vars(config))
     return {"config": str(config)}
-
-
-def _git_sha() -> str:
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return result.stdout.strip() or "unknown"
-
-
-def _sha256_file(path: Path) -> str | None:
-    if not path.exists():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

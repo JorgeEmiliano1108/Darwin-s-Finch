@@ -18,18 +18,20 @@ from darwin_ann.data import (
     prepare_splits,
     validate_circle_seq,
 )
-from darwin_ann.model import build_c0, finetune_c0
+from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0
 from darwin_ann.reproducibility import seed_worker, seeded_generator, set_global_seed
 
 __all__ = [
     "AppConfig",
     "AttackConfig",
     "DataConfig",
+    "EvalResult",
     "ModelConfig",
     "PlasticityConfig",
     "TrainConfig",
     "build_c0",
     "build_dataloaders",
+    "evaluate",
     "finetune_c0",
     "generate_synthetic_circle_seq",
     "load_circle_seq",
