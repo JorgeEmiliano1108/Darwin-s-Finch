@@ -1,0 +1,140 @@
+"""Contract tests for configuration loading and resolution (ADR-0007)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from darwin_ann.config import AppConfig, load_config, validate_exp_id
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+def _write(path: Path, content: str) -> Path:
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["c0_mock.yaml", "c0_dnabert2.yaml", "c1_pruning.yaml"],
+)
+def test_every_experiment_config_loads(name: str) -> None:
+    app = load_config(CONFIGS / name)
+
+    assert isinstance(app, AppConfig)
+    assert app.seed == app.data.seed == app.training.seed
+    assert app.exp_id == app.training.exp_id
+
+
+def test_defaults_are_resolved_recursively() -> None:
+    app = load_config(CONFIGS / "c1_pruning.yaml")
+
+    # data comes from base.yaml
+    assert app.data.max_length == 128
+    assert app.data.split_tolerance == 0.03
+    # model and training come from c0_dnabert2.yaml
+    assert app.model.model_id == "zhihan1996/DNABERT-2-117M"
+    assert app.training.lr == 3e-5
+    # plasticity is declared in c1_pruning.yaml
+    assert app.plasticity is not None
+    assert app.plasticity.sparsity == 0.30
+
+
+def test_mock_config_overrides_data_and_exp_id() -> None:
+    app = load_config(CONFIGS / "c0_mock.yaml")
+
+    assert app.model.use_mock is True
+    assert app.data.synthetic is True
+    assert app.data.batch_size == 4
+    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
+    assert app.exp_id == "EXP-MOCK-001"
+
+
+def test_production_config_pins_revision_and_uses_data_batch_size() -> None:
+    app = load_config(CONFIGS / "c0_dnabert2.yaml")
+
+    assert app.model.revision == "7bce263b15377fc15361f52cfab88f8b586abda0"
+    assert app.data.batch_size == 32
+    assert app.training.exp_id == app.exp_id
+
+
+def test_to_dict_is_json_serializable_and_single_seed() -> None:
+    app = load_config(CONFIGS / "c1_pruning.yaml")
+    payload = app.to_dict()
+
+    assert payload["seed"] == app.seed
+    assert payload["data"]["seed"] == app.seed
+    assert payload["training"]["seed"] == app.seed
+    assert isinstance(payload["data"]["raw_dir"], str)
+    json.dumps(payload)
+
+
+def test_defaults_cycle_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path / "a.yaml", "defaults: [b]\n")
+    _write(tmp_path / "b.yaml", "defaults: [a]\n")
+
+    with pytest.raises(ValueError, match="Ciclo"):
+        load_config(tmp_path / "a.yaml")
+
+
+def test_unknown_top_level_key_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {}\nmodel: {}\ntraining: {}\nextra: 1\n",
+    )
+
+    with pytest.raises(ValueError, match="Claves desconocidas"):
+        load_config(path)
+
+
+def test_unknown_section_key_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {nope: 1}\nmodel: {}\ntraining: {}\n",
+    )
+
+    with pytest.raises(ValueError, match="'data'"):
+        load_config(path)
+
+
+def test_section_level_seed_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {seed: 2}\nmodel: {}\ntraining: {}\n",
+    )
+
+    with pytest.raises(ValueError, match=r"data\.seed"):
+        load_config(path)
+
+
+def test_training_batch_size_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {}\nmodel: {}\ntraining: {batch_size: 4}\n",
+    )
+
+    with pytest.raises(ValueError, match=r"data\.batch_size"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("exp_id", ["", ".", "..", "../evil", "a/b", "with space"])
+def test_invalid_exp_id_is_rejected(exp_id: str) -> None:
+    with pytest.raises(ValueError, match="exp_id"):
+        validate_exp_id(exp_id)
+
+
+def test_missing_default_is_reported(tmp_path: Path) -> None:
+    path = _write(tmp_path / "c.yaml", "defaults: [missing]\n")
+
+    with pytest.raises(FileNotFoundError, match="missing"):
+        load_config(path)
+
+
+def test_missing_required_section_is_reported(tmp_path: Path) -> None:
+    path = _write(tmp_path / "c.yaml", "seed: 1\ndata: {}\nmodel: {}\n")
+
+    with pytest.raises(ValueError, match="training"):
+        load_config(path)

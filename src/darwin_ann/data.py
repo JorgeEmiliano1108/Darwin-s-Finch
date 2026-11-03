@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import random
-from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
-import yaml
 from sklearn.model_selection import GroupShuffleSplit
 from torch.utils.data import DataLoader, Dataset
 from transformers import PreTrainedTokenizerBase
+
+from darwin_ann.config import DataConfig
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     "record_id",
@@ -37,67 +36,6 @@ _GUIDE_LENGTH = 20
 _STRANDS = {"+", "-"}
 _BULGE_TYPES = {"none", "DNA", "RNA"}
 _SOURCE_ASSAY = "CIRCLE-Seq"
-
-
-@dataclass(frozen=True)
-class DataConfig:
-    """Configuration for CIRCLE-Seq loading, splitting and tokenization."""
-
-    raw_dir: Path = Path("data/raw/circle_seq")
-    file_glob: str = "*"
-    processed_path: Path = Path("data/processed/circle_seq.parquet")
-    splits_dir: Path = Path("data/splits")
-    max_length: int = 128
-    batch_size: int = 32
-    seed: int = 42
-    train_ratio: float = 0.8
-    val_ratio: float = 0.1
-    test_ratio: float = 0.1
-    num_workers: int = 0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "raw_dir", Path(self.raw_dir))
-        object.__setattr__(self, "processed_path", Path(self.processed_path))
-        object.__setattr__(self, "splits_dir", Path(self.splits_dir))
-
-        if not self.file_glob:
-            raise ValueError("file_glob no puede estar vacío")
-        if self.max_length <= 0:
-            raise ValueError("max_length debe ser mayor que 0")
-        if self.batch_size <= 0:
-            raise ValueError("batch_size debe ser mayor que 0")
-        if self.seed < 0:
-            raise ValueError("seed debe ser mayor o igual que 0")
-        if self.num_workers < 0:
-            raise ValueError("num_workers debe ser mayor o igual que 0")
-        if self.train_ratio <= 0 or self.val_ratio <= 0 or self.test_ratio <= 0:
-            raise ValueError("train_ratio, val_ratio y test_ratio deben ser mayores que 0")
-        if not math.isclose(
-            self.train_ratio + self.val_ratio + self.test_ratio,
-            1.0,
-            rel_tol=0.0,
-            abs_tol=1e-6,
-        ):
-            raise ValueError("train_ratio + val_ratio + test_ratio debe ser 1.0")
-
-    @classmethod
-    def from_yaml(cls, path: str | Path) -> DataConfig:
-        """Load the ``data`` section of a YAML config (or the whole document)."""
-
-        payload = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        if not isinstance(payload, dict):
-            raise ValueError(f"El YAML {path} debe contener un mapeo")
-
-        data = payload.get("data", payload)
-        if not isinstance(data, dict):
-            raise ValueError(f"La sección 'data' de {path} debe ser un mapeo")
-
-        allowed = {field.name for field in fields(cls)}
-        unknown = set(data) - allowed
-        if unknown:
-            raise ValueError(f"Claves desconocidas en {path}: {sorted(unknown)}")
-
-        return cls(**data)
 
 
 def load_circle_seq(cfg: DataConfig) -> pd.DataFrame:

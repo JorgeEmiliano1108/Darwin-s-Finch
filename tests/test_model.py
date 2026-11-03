@@ -30,8 +30,9 @@ def test_finetune_c0_one_epoch_saves_checkpoint(tmp_path: Path) -> None:
     loaders = make_loaders(tmp_path)
     model = build_c0(ModelConfig(use_mock=True, num_labels=2))
     cfg = TrainConfig(
-        output_dir=tmp_path / "models" / "c0",
-        run_id="run-1",
+        results_dir=tmp_path / "results",
+        weights_dir=tmp_path / "models" / "c0",
+        exp_id="run-1",
         epochs=1,
         patience=2,
         lr=1e-3,
@@ -63,8 +64,9 @@ def test_early_stopping_stops_when_val_auc_does_not_improve(
     loaders = make_loaders(tmp_path)
     model = build_c0(ModelConfig(use_mock=True, num_labels=2))
     cfg = TrainConfig(
-        output_dir=tmp_path / "models" / "c0",
-        run_id="early-stop",
+        results_dir=tmp_path / "results",
+        weights_dir=tmp_path / "models" / "c0",
+        exp_id="early-stop",
         epochs=10,
         patience=1,
         lr=0.0,

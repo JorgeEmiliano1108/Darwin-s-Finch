@@ -1,6 +1,8 @@
 defaults:
   - c0_dnabert2
 
+exp_id: EXP-C1-PRUNING
+
 plasticity:
   sparsity: 0.30
   schedule: magnitude

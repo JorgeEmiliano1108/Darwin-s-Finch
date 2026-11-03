@@ -1,6 +1,8 @@
 defaults:
   - base
 
+exp_id: EXP-C0-DNABERT2
+
 model:
   model_id: zhihan1996/DNABERT-2-117M
   revision: 7bce263b15377fc15361f52cfab88f8b586abda0
@@ -14,6 +16,5 @@ training:
   weight_decay: 0.01
   warmup_ratio: 0.1
   grad_clip: 1.0
-  batch_size: 32
   epochs: 5
   patience: 2

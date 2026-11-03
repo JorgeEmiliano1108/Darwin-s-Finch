@@ -9,9 +9,9 @@ import pandas as pd
 import pytest
 import torch
 
+from darwin_ann.config import load_config
 from darwin_ann.data import (
     REQUIRED_COLUMNS,
-    DataConfig,
     build_dataloaders,
     load_circle_seq,
 )
@@ -115,14 +115,14 @@ def test_splits_manifest_is_written(tmp_path: Path) -> None:
         assert (cfg.splits_dir / f"{split_name}.parquet").exists()
 
 
-def test_data_config_from_yaml() -> None:
-    config_path = Path(__file__).resolve().parents[1] / "configs" / "base.yaml"
-    cfg = DataConfig.from_yaml(config_path)
+def test_load_config_from_mock() -> None:
+    config_path = Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml"
+    app = load_config(config_path)
 
-    assert cfg.max_length == 128
-    assert cfg.batch_size == 32
-    assert cfg.seed == 42
-    assert cfg.raw_dir == Path("data/raw/circle_seq")
+    assert app.data.max_length == 128
+    assert app.data.batch_size == 4
+    assert app.seed == 42
+    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
 
 
 def test_build_dataloaders_rejects_too_few_guides(tmp_path: Path) -> None:

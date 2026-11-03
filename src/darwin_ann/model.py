@@ -10,7 +10,7 @@ import platform
 import random
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,123 +27,9 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
+from darwin_ann.config import ModelConfig, TrainConfig
+
 _GENOARMORY_SOURCE = "vendored:efa462d93fda6cd8b473dd830ac50d969831662d"
-
-
-@dataclass(frozen=True)
-class ModelConfig:
-    """Configuration for the C0 classifier."""
-
-    model_id: str = "zhihan1996/DNABERT-2-117M"
-    revision: str | None = "7bce263b15377fc15361f52cfab88f8b586abda0"
-    num_labels: int = 2
-    dropout: float = 0.1
-    freeze_embeddings: bool = False
-    use_mock: bool = False
-    mock_vocab_size: int = 32
-    mock_hidden_size: int = 16
-
-    def __post_init__(self) -> None:
-        if not self.model_id:
-            raise ValueError("model_id no puede estar vacío")
-        if self.num_labels < 2:
-            raise ValueError("num_labels debe ser al menos 2")
-        if not 0.0 <= self.dropout < 1.0:
-            raise ValueError("dropout debe estar en [0, 1)")
-        if self.mock_vocab_size <= 4:
-            raise ValueError("mock_vocab_size debe ser mayor que 4")
-        if self.mock_hidden_size <= 0:
-            raise ValueError("mock_hidden_size debe ser mayor que 0")
-
-    @classmethod
-    def from_yaml(cls, path: str | Path) -> ModelConfig:
-        """Load the ``model`` section of a YAML config."""
-
-        payload = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        if not isinstance(payload, dict):
-            raise TypeError(f"El YAML {path} debe contener un mapeo")
-
-        model = payload.get("model", payload)
-        if not isinstance(model, dict):
-            raise TypeError(f"La sección 'model' de {path} debe ser un mapeo")
-
-        allowed = {field.name for field in fields(cls)}
-        unknown = set(model) - allowed
-        if unknown:
-            raise ValueError(f"Claves desconocidas en {path}: {sorted(unknown)}")
-
-        return cls(**model)
-
-
-@dataclass(frozen=True)
-class TrainConfig:
-    """Configuration for the C0 fine-tuning loop."""
-
-    output_dir: Path = Path("models/c0")
-    run_id: str = "c0"
-    lr: float = 3e-5
-    weight_decay: float = 0.01
-    batch_size: int = 32
-    optimizer: str = "adamw"
-    epochs: int = 5
-    patience: int = 2
-    min_delta: float = 0.0
-    warmup_ratio: float = 0.1
-    grad_clip: float = 1.0
-    use_amp: bool = True
-    seed: int = 42
-    device: str = "auto"
-    overwrite: bool = False
-    tokenizer_dir: Path | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "output_dir", Path(self.output_dir))
-        if self.tokenizer_dir is not None:
-            object.__setattr__(self, "tokenizer_dir", Path(self.tokenizer_dir))
-
-        if not self.run_id:
-            raise ValueError("run_id no puede estar vacío")
-        if self.lr < 0:
-            raise ValueError("lr debe ser mayor o igual que 0")
-        if self.weight_decay < 0:
-            raise ValueError("weight_decay debe ser mayor o igual que 0")
-        if self.batch_size <= 0:
-            raise ValueError("batch_size debe ser mayor que 0")
-        if self.optimizer != "adamw":
-            raise ValueError("optimizer debe ser 'adamw'")
-        if self.epochs < 1:
-            raise ValueError("epochs debe ser al menos 1")
-        if self.patience < 1:
-            raise ValueError("patience debe ser al menos 1")
-        if self.min_delta < 0:
-            raise ValueError("min_delta debe ser mayor o igual que 0")
-        if not 0.0 <= self.warmup_ratio <= 1.0:
-            raise ValueError("warmup_ratio debe estar en [0, 1]")
-        if self.grad_clip <= 0:
-            raise ValueError("grad_clip debe ser mayor que 0")
-        if self.seed < 0:
-            raise ValueError("seed debe ser mayor o igual que 0")
-        if self.device not in {"auto", "cpu", "cuda"}:
-            raise ValueError("device debe ser 'auto', 'cpu' o 'cuda'")
-
-    @classmethod
-    def from_yaml(cls, path: str | Path) -> TrainConfig:
-        """Load the ``training`` section of a YAML config."""
-
-        payload = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        if not isinstance(payload, dict):
-            raise TypeError(f"El YAML {path} debe contener un mapeo")
-
-        training = payload.get("training", payload)
-        if not isinstance(training, dict):
-            raise TypeError(f"La sección 'training' de {path} debe ser un mapeo")
-
-        allowed = {field.name for field in fields(cls)}
-        unknown = set(training) - allowed
-        if unknown:
-            raise ValueError(f"Claves desconocidas en {path}: {sorted(unknown)}")
-
-        return cls(**training)
 
 
 class _MockDNABERT(nn.Module):
@@ -259,7 +145,7 @@ def finetune_c0(
 
     _set_seed(cfg.seed)
     device = _resolve_device(cfg.device)
-    run_dir = Path(cfg.output_dir) / cfg.run_id
+    run_dir = Path(cfg.weights_dir) / cfg.exp_id
     if run_dir.exists():
         if not cfg.overwrite:
             raise FileExistsError(f"El run ya existe: {run_dir}. Usa otro run_id u overwrite=True.")
@@ -538,7 +424,7 @@ def _save_checkpoint(
         )
 
     manifest = {
-        "run_id": cfg.run_id,
+        "run_id": cfg.exp_id,
         "run_dir": str(run_dir),
         "model_id": getattr(model.config, "_name_or_path", None)
         or getattr(model.config, "model_type", None),
@@ -547,7 +433,6 @@ def _save_checkpoint(
         "optimizer": cfg.optimizer,
         "lr": cfg.lr,
         "weight_decay": cfg.weight_decay,
-        "batch_size": cfg.batch_size,
         "epochs_requested": history_payload["epochs_requested"],
         "epochs_run": history_payload["epochs_run"],
         "stopped_early": history_payload["stopped_early"],
