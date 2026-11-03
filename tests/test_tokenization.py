@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -11,7 +12,9 @@ from darwin_ann.config import ModelConfig
 from darwin_ann.tokenization import (
     ACGTTokenSpace,
     CharTokenizer,
+    HFTokenSpace,
     build_tokenizer,
+    token_space_for,
 )
 
 
@@ -149,3 +152,82 @@ def test_build_tokenizer_returns_mock_without_network(tmp_path: Path) -> None:
 
     assert isinstance(tokenizer, CharTokenizer)
     assert tokenizer("ACGT", max_length=8)["input_ids"].shape == (1, 8)
+
+
+def test_acgt_token_space_exposes_the_attack_seam() -> None:
+    space = ACGTTokenSpace()
+
+    assert space.candidate_ids == tuple(space.token_id(token) for token in "ACGT")
+    assert space.identity.startswith("acgt:")
+    assert space.identity == ACGTTokenSpace().identity
+    assert space.is_special(space.cls_token_id)
+    assert space.is_special(space.sep_token_id)
+    assert not space.is_special(space.token_id("A"))
+    assert not space.is_special(space.token_id("-"))
+
+
+def test_token_space_identity_changes_with_the_vocabulary() -> None:
+    first = ACGTTokenSpace()
+    second = ACGTTokenSpace(
+        vocab={
+            "[PAD]": 0,
+            "[CLS]": 1,
+            "[SEP]": 2,
+            "[UNK]": 3,
+            "-": 8,
+            "A": 7,
+            "C": 6,
+            "G": 5,
+            "T": 4,
+        }
+    )
+
+    assert first.identity != second.identity
+
+
+def test_token_space_for_returns_the_mock_adapter() -> None:
+    tokenizer = CharTokenizer()
+
+    assert token_space_for(tokenizer) is tokenizer.token_space
+
+
+class _FakeHFTokenizer:
+    pad_token_id = 0
+    unk_token_id = 3
+    all_special_ids: ClassVar[list[int]] = [0, 1, 2, 3]
+
+    def __init__(self, *, include_bases: bool = True) -> None:
+        self.vocab = {"[PAD]": 0, "[CLS]": 1, "[SEP]": 2, "[UNK]": 3}
+        if include_bases:
+            self.vocab.update({"A": 4, "C": 5, "G": 6, "T": 7})
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        return self.vocab.get(token, self.unk_token_id)
+
+    def get_vocab(self) -> dict[str, int]:
+        return dict(self.vocab)
+
+    def decode(self, ids: list[int], *, skip_special_tokens: bool = True) -> str:
+        reverse = {value: key for key, value in self.vocab.items()}
+        specials = set(self.all_special_ids)
+        return "".join(
+            reverse.get(token_id, "?")
+            for token_id in ids
+            if not skip_special_tokens or token_id not in specials
+        )
+
+
+def test_hf_token_space_uses_single_base_tokens() -> None:
+    space = token_space_for(_FakeHFTokenizer(), model_id="dnabert", revision="abc")
+
+    assert isinstance(space, HFTokenSpace)
+    assert space.candidate_ids == (4, 5, 6, 7)
+    assert space.identity.startswith("hf:dnabert@abc:")
+    assert space.is_special(0)
+    assert not space.is_special(4)
+    assert space.decode([1, 4, 5, 2]) == "AC"
+
+
+def test_hf_token_space_rejects_a_tokenizer_without_base_tokens() -> None:
+    with pytest.raises(ValueError, match="tokens base"):
+        token_space_for(_FakeHFTokenizer(include_bases=False))
