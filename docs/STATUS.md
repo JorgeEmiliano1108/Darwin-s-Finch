@@ -5,9 +5,10 @@
 >
 > Última actualización: 2026-11-02.
 >
-> **Aviso:** la Fase 0 (higiene, Git, documentación y gates) y la Fase 1
-> (C0: Data + Model + configuración + runs) están cerradas. El pipeline mock
-> corre de extremo a extremo y está cubierto por `tests/test_end_to_end.py`.
+> **Aviso:** las Fases 0 (higiene, Git, documentación y gates), 1 (C0: Data +
+> Model + configuración + runs) y 2 (Attack: FGSM/PGD nativo + caché) están
+> cerradas. El pipeline mock corre de extremo a extremo, incluidos los ataques,
+> y está cubierto por `tests/test_end_to_end.py`.
 
 ## Fases
 
@@ -15,7 +16,7 @@
 |---|---|---|---|
 | 0 | Higiene, Git, docs, gates | **Completada** | Historial de commits, ruff limpio, pytest verde, estado honesto |
 | 1 | C0: Data + Model + config + runs | **Completada** | `c0_mock` corre de extremo a extremo y produce manifiesto verificable |
-| 2 | Attack (FGSM/PGD) | Pendiente | Ataques cacheados por procedencia sobre C0 |
+| 2 | Attack (FGSM/PGD) | **Completada** | Ataques cacheados por procedencia sobre C0 |
 | 3 | Plasticity (C1) | Pendiente | C1 con máscaras persistentes y diversidad sináptica |
 | 4 | Metrics + tracking | Pendiente | ASR/Delta AUC y tabla autogenerada |
 | 5 | Integración y CI | Pendiente | Pipeline completo + CI + smoke real |
@@ -31,10 +32,10 @@
 | Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real + adaptador mock |
 | `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `prepare_splits`, `load_splits`, `build_dataloaders` |
 | `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `evaluate`, `finetune_c0` |
-| `Attack` | — | **No existe** |
+| `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, `AttackResult`, FGSM, PGD nativo y caché content-addressed |
 | `Plasticity` | — | **No existe** |
 | `Metrics` | — | **No existe** (solo un `metrics.json` mínimo en Fase 1) |
-| Orquestación | `scripts/01`, `scripts/02` | Implementado para C0 |
+| Orquestación | `scripts/01`, `scripts/02`, `scripts/04` | Implementado para C0 y ataques |
 
 ## Decisiones tomadas (2026-11-01)
 
@@ -44,9 +45,10 @@
 | D2 | Bulges representados con `-` en secuencias alineadas | ADR-0006 |
 | D3 | `prepare_splits()` escribe; `build_dataloaders()` es puro | ADR-0008 |
 | D4 | `results/runs/{exp_id}` para manifiestos; `models/` solo para pesos | ADR-0009 |
-| D5 | Tokenizer inyectado en `build_dataloaders`; el espacio ACGT se encapsula en `tokenization.py` | Implementado; ADR formal en Fase 2 |
+| D5 | Tokenizer inyectado en `build_dataloaders`; el espacio ACGT se encapsula en `tokenization.py` | ADR-0010 |
 | D6 | Lock: se mantiene `requirements.lock`; migración a `uv.lock` en Fase 5 | Pendiente |
 | D7 | `skills-main/` fuera del repo (ignorado en `.gitignore`) | `.gitignore` |
+| D8 | FGSM/PGD nativos sobre `TokenSpace`; no se usa GenoArmory para PGD | ADR-0010 |
 
 ## Contratos verificados en Fase 1
 
@@ -67,6 +69,26 @@
 - Los pesos viven en `models/` y la procedencia en `results/runs/{exp_id}`
   (ADR-0009).
 
+## Contratos verificados en Fase 2
+
+- `TokenSpace` expone `identity`, `candidate_ids`, `pad_token_id`,
+  `is_special` y `decode`; `ACGTTokenSpace` y `HFTokenSpace` lo implementan
+  (ADR-0010).
+- Solo se sustituyen posiciones con `attention_mask=1` y token candidato; los
+  especiales y los gaps nunca cambian.
+- `epsilon` es L0: `k = max(1, floor(epsilon * L_eligible))`, o `0` si
+  `epsilon=0`.
+- FGSM es un paso; PGD itera y proyecta a la bola L0. PGD con una iteración
+  coincide con FGSM.
+- Los ataques se ejecutan solo sobre `test`; `AttackContext` rechaza otros
+  splits.
+- La caché es write-once, atómica y con sidecar de hash. Un `.pt` huérfano o
+  alterado falla explícitamente.
+- `cache_key` cubre modelo, split, token space, `max_length`, ataque, epsilon,
+  iteraciones y semilla; `exp_id` queda fuera para permitir reutilización.
+- Los payloads cacheados excluyen `runtime_s`, de modo que reejecutar una clave
+  existente no provoca colisión.
+
 ## Deuda pendiente (heredada del análisis)
 
 | ID | Tema | Fase |
@@ -74,7 +96,7 @@
 | DT-16 | `model.py` sigue concentrando entrenamiento y evaluación; extraer más si crece | 2 |
 | DT-18 | `requirements.lock` no es un lock con transitivas/hashes | 5 |
 | DT-19 | Faltan tests `@slow` con DNABERT-2 real | 5 |
-| DT-21 | Interfaz de Attack infraespecificada (tokenizer, cache key) | 2 |
+| DT-21 | Interfaz de Attack infraespecificada (tokenizer, cache key) | Resuelto en ADR-0010 |
 | DT-22 | ADRs 0001–0004 (pruning, epsilon, diversidad) aún no escritos | 3 |
 | DT-23 | Convención de idioma: código/ADR en inglés, docs de usuario en español | Resuelto en `CONTEXT.md` |
 
@@ -86,7 +108,10 @@ python -m ruff check .
 python -m ruff format --check .
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
+python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
+python scripts/04_run_attacks.py --config configs/attacks/pgd.yaml
 ```
 
-`tests/test_end_to_end.py` ejecuta los dos scripts en un directorio temporal y
-comprueba que los artefactos, hashes y el manifiesto son reales.
+`tests/test_end_to_end.py` ejecuta los scripts en un directorio temporal y
+comprueba que los artefactos, hashes, manifiestos y la caché adversarial son
+reales. La segunda ejecución del script 04 debe reportar `from_cache: true`.

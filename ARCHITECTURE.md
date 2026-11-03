@@ -222,56 +222,66 @@ def finetune_c0(
 
 ### 2.3 `Attack`
 
-**Responsabilidad:** generar ejemplos adversariales sobre tokens discretos, cachearlos y devolver predicciones y artefactos. PGD delega en GenoArmory vendorizado (commit `efa462d`); FGSM se implementa con autograd porque GenoArmory 0.1.0 no lo incluye.
+**Responsabilidad:** generar ejemplos adversariales sobre tokens discretos, cachearlos por procedencia y devolver predicciones tipadas. FGSM y PGD se implementan de forma nativa sobre el mismo seam de tokens; no se usa GenoArmory para PGD (ADR-0010).
 
 ```python
-def run_fgsm_attack(
-    model: nn.Module,
-    dataset: Dataset,
-    epsilon: float,
-    seed: int,
-) -> dict: ...
+class TokenSpace(Protocol):
+    identity: str
+    candidate_ids: tuple[int, ...]
+    pad_token_id: int
+    def is_special(self, token_id: int) -> bool: ...
+    def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = True) -> str: ...
 
-def run_pgd_attack(
-    model: nn.Module,
-    dataset: Dataset,
-    epsilon: float,
-    iterations: int,
-    seed: int,
-) -> dict: ...
+@dataclass(frozen=True)
+class AttackContext:
+    model: nn.Module
+    token_space: TokenSpace
+    model_hash: str
+    split_hash: str
+    max_length: int
+    exp_id: str
+    source_exp_id: str
+    model_id: str
+    model_revision: str | None
+    split_name: str = "test"
+    device: str = "auto"
+    results_dir: Path = Path("results/adversarial")
+
+def run_fgsm_attack(loader, context, *, epsilon: float, seed: int) -> AttackResult: ...
+def run_pgd_attack(loader, context, *, epsilon: float, iterations: int, seed: int) -> AttackResult: ...
+def run_attack(loader, context, *, attack: str, epsilon: float, iterations: int, seed: int) -> AttackResult: ...
 ```
+
+**Seam de tokens**
+
+- `TokenSpace` tiene dos adaptadores: `ACGTTokenSpace` (mock) y `HFTokenSpace` (DNABERT-2).
+- Solo se sustituyen ids de `candidate_ids` y solo en posiciones cuyo id actual también es candidato. En el mock son `A, C, G, T`: no se tocan gaps (`-`) ni tokens especiales.
+- En DNABERT-2 solo son elegibles los tokens de una base; sustituir un token BPE multi-base cambiaría la longitud alineada y rompería el presupuesto L0.
 
 **Contrato común**
 
-- `epsilon` es presupuesto **L0**: fracción máxima de posiciones de tokens sustituidas. Valores aprobados: `{0.01, 0.05, 0.10}`.
-- `iterations` solo aplica a PGD; FGSM usa un único paso.
-- `run_pgd_attack` usa `GenoArmory.attack(attack_method="pgd", ...)` con `model_path` y `params_file`; el adaptador traduce `epsilon` a `k` y guarda el `params_file` resuelto en el `run_manifest.json`. No se asume que GenoArmory use la misma semántica L0.
-- Los assets subprocess de `PGD/` no se vendorizan todavía; se incorporarán en la fase `Attack` desde el mismo commit fijado. Hasta entonces, el import de `GenoArmory` es válido pero la ejecución PGD no está disponible.
-- `run_fgsm_attack` implementa **Token FGSM untargeted** en un solo paso, no una perturbación continua:
-  1. `loss = CE(f(x), y)`; `grad = torch.autograd.grad(loss, E)[0]` sobre la matriz de embeddings `E`.
-  2. Para cada posición elegible `i` (no especial, `attention_mask=1`), puntuar cada token `v` del alfabeto `ACGT` como `s(i,v) = grad_i · (E[v] - E[x_i])`.
-  3. `k = max(1, floor(epsilon * L_eligible))`, donde `L_eligible` es el número de posiciones no especiales. Seleccionar las `k` posiciones con mayor `max_v s(i,v)` y, en cada una, el token `argmax_v s(i,v)`.
-  4. Aplicar la sustitución preservando `[CLS]`, `[SEP]`, `[PAD]` y la `attention_mask`; no se modifican tokens fuera de `ACGT`.
-  5. No se usa `x + epsilon * sign(g)`; la proyección es discreta por búsqueda sobre embeddings.
-- Ambos devuelven:
+- `epsilon` es presupuesto **L0**: fracción máxima de posiciones elegibles sustituidas. Valores aprobados: `{0.01, 0.05, 0.10}`.
+- `k = max(1, floor(epsilon * L_eligible))` si `epsilon > 0`; `k = 0` si `epsilon = 0`. `L_eligible` cuenta posiciones con `attention_mask=1` y token candidato.
+- `iterations` solo aplica a PGD; FGSM exige `iterations=1`.
+- **Token FGSM untargeted**:
+  1. `loss = CE(f(x), y)`; se captura el gradiente en la salida del embedding.
+  2. Para cada posición elegible `i`, se puntúa cada candidato `v` como `s(i,v) = grad_i · (E[v] - E[x_i])`.
+  3. Se eligen las `k` posiciones con mayor `max_v s(i,v)` y se escribe el mejor candidato **distinto** del actual.
+  4. `[CLS]`, `[SEP]`, `[PAD]`, `[UNK]`, gaps y la `attention_mask` se preservan.
+  5. No se usa `x + epsilon * sign(g)`; la proyección es discreta sobre embeddings.
+- **Token PGD**: repite el paso desde la secuencia adversarial actual y proyecta de vuelta a la bola L0 alrededor de la secuencia limpia; tras cada iteración solo las `k` posiciones seleccionadas pueden diferir de la limpia. PGD con `iterations=1` coincide con FGSM.
+- Los ataques se ejecutan **solo sobre `test`**; `AttackContext` rechaza cualquier otro split.
+- ASR, Adv AUC y Delta AUC pertenecen a `Metrics`; `Attack` devuelve tensores limpios y adversariales, no métricas.
 
-```python
-{
-    "adv_input_ids": torch.Tensor,   # (N, L)
-    "clean_logits": torch.Tensor,    # (N, 2)
-    "adv_logits": torch.Tensor,      # (N, 2)
-    "clean_preds": torch.Tensor,     # (N,)
-    "adv_preds": torch.Tensor,       # (N,)
-    "labels": torch.Tensor,          # (N,)
-    "attack": str,                   # "fgsm" | "pgd"
-    "epsilon": float,
-    "iterations": int,
-    "seed": int,
-    "runtime_s": float,
-}
-```
+`AttackResult` contiene `clean_input_ids`, `adv_input_ids`, `attention_mask`, `clean_logits`, `adv_logits`, `clean_preds`, `adv_preds`, `labels`, `attack`, `epsilon`, `iterations`, `seed`, `runtime_s`, `cache_key` y `from_cache`.
 
-- Caché write-once en `results/adversarial/{cache_key}.pt`, con `cache_key = sha256(model_hash, split_hash, attack, epsilon, iterations, seed)`.
+**Caché**
+
+- Artefacto write-once en `results/adversarial/{cache_key}.pt` con sidecar `{cache_key}.json`.
+- `cache_key = sha256(schema_version, model_hash, model_id, model_revision, token_space.identity, max_length, split_name, split_hash, attack, epsilon, iterations, seed)`.
+- `exp_id` no forma parte de la clave: el mismo modelo, split y ataque reutilizan un único artefacto entre experimentos.
+- El sidecar registra el SHA-256 del `.pt`. Un artefacto huérfano o con hash distinto es un error, nunca una reconstrucción silenciosa.
+- El payload no incluye tiempo de ejecución, de modo que un artefacto cacheado es idempotente y no colisiona al reejecutar.
 
 ### 2.4 `Plasticity`
 
@@ -389,7 +399,8 @@ Darwin-ANN/
 │       ├── 0006-bulge-representation.md
 │       ├── 0007-single-config-resolution.md
 │       ├── 0008-guide-disjoint-stratified-split.md
-│       └── 0009-run-artifact-layout.md
+│       ├── 0009-run-artifact-layout.md
+│       └── 0010-attack-interface-and-l0.md
 ├── models/
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/

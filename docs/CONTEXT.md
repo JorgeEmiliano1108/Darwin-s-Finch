@@ -65,13 +65,25 @@ Fracción máxima de posiciones elegibles que pueden sustituirse. Valores
 aprobados: `{0.01, 0.05, 0.10}`. `epsilon` es un presupuesto L0, no una norma
 continua.
 
+**Token space**
+Seam que expone qué ids pueden sustituirse (`candidate_ids`), cuáles son
+especiales y una identidad estable para la caché. Adaptadores:
+`ACGTTokenSpace` (mock) y `HFTokenSpace` (DNABERT-2). Ver ADR-0010.
+
 **FGSM**
 Token FGSM no dirigido en un solo paso: se puntúa cada sustitución `ACGT` por su
-efecto de primer orden y se aplican las `k` mejores posiciones.
+efecto de primer orden y se aplican las `k` mejores posiciones. `k` se calcula
+sobre posiciones elegibles (`attention_mask=1` y token candidato).
 
 **PGD**
-Ataque iterativo. Delega en GenoArmory vendorizado; el adaptador traduce
-`epsilon` a `k` y registra el `params_file` resuelto.
+Token PGD nativo e iterativo sobre el mismo `TokenSpace`: repite el paso de
+FGSM desde la secuencia adversarial actual y proyecta a la bola L0 alrededor de
+la secuencia limpia. No delega en GenoArmory. Ver ADR-0010.
+
+**Adversarial cache**
+Artefacto write-once en `results/adversarial/{cache_key}.pt` más un sidecar
+`.json` con su SHA-256. La clave cubre modelo, split, token space, longitud,
+ataque, epsilon, iteraciones y semilla; no incluye `exp_id`.
 
 **ASR (Attack Success Rate)**
 `|{i: clean_preds[i] == labels[i] and adv_preds[i] != labels[i]}|` dividido entre

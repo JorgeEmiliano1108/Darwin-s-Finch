@@ -17,12 +17,12 @@ reportan `Clean AUC`, `ASR` y `Delta AUC`.
 |---|---|---|
 | 0 | Higiene, Git, documentación, gates de calidad | Completada |
 | 1 | C0: `Data` + `Model` + configuración + runs | Completada |
-| 2 | `Attack` (FGSM/PGD) | Pendiente |
+| 2 | `Attack` (FGSM/PGD) | Completada |
 | 3 | `Plasticity` (C1) | Pendiente |
 | 4 | `Metrics` + tracking | Pendiente |
 
-> El pipeline mock de C0 corre de extremo a extremo sin GPU ni descargas. Las
-> fases 2–4 todavía no están implementadas.
+> El pipeline mock de C0 y los ataques FGSM/PGD corren de extremo a extremo sin
+> GPU ni descargas. Las fases 3–4 todavía no están implementadas.
 
 El detalle vive en [`docs/STATUS.md`](docs/STATUS.md). `ARCHITECTURE.md` es la
 especificación objetivo; `docs/STATUS.md` es la fuente de verdad sobre lo que
@@ -46,16 +46,19 @@ python -m pip check
 
 ## Uso rápido (mock, sin GPU ni descargas)
 
-Genera un dataset sintético con mismatches y bulges, escribe los splits y
-entrena un C0 diminuto:
+Genera un dataset sintético con mismatches y bulges, escribe los splits, entrena
+un C0 diminuto y ejecuta la matriz de ataques:
 
 ```bash
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
+python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
+python scripts/04_run_attacks.py --config configs/attacks/pgd.yaml
 ```
 
 Para repetir un `exp_id` existente, añade `--force` al segundo comando. Los
-artefactos quedan así:
+ataques son write-once: la segunda ejecución reutiliza la caché y reporta
+`from_cache: true`. Los artefactos quedan así:
 
 ```text
 data/raw/circle_seq_mock/synthetic_circle_seq.parquet
@@ -65,6 +68,8 @@ data/splits_mock/manifest.json
 models/c0/EXP-MOCK-001/pytorch_model.bin
 results/runs/EXP-MOCK-001/run_manifest.json
 results/runs/EXP-MOCK-001/metrics.json
+results/adversarial/{cache_key}.pt
+results/adversarial/{cache_key}.json
 ```
 
 ## Uso con DNABERT-2
@@ -93,15 +98,16 @@ docs/
   STATUS.md         Estado real del proyecto y decisiones
   CONTEXT.md        Glosario de dominio
   adr/              Decisiones difíciles de revertir
-scripts/            Orquestación fina (01 datos, 02 fine-tuning C0)
+scripts/            Orquestación fina (01 datos, 02 fine-tuning C0, 04 ataques)
 src/darwin_ann/
   config.py         Carga y resolución de configuración
   data.py           Ingesta, validación, splits y DataLoaders
-  model.py          Construcción, evaluación y fine-tuning de C0
+  model.py          Construcción, evaluación, carga y fine-tuning de C0
+  attack.py         FGSM/PGD nativo, TokenSpace y caché adversarial
   reproducibility.py Semillas y determinismo
   artifacts.py      Escritura atómica write-once y hashes
   runs.py           RunManifest y layout results/runs/{exp_id}
-  tokenization.py   Tokenizer real y adaptador mock
+  tokenization.py   Tokenizer real, adaptador mock y TokenSpace
   vendor/           GenoArmory vendorizado (MIT)
 tests/              Suite de contrato por módulo
 ```
