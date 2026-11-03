@@ -9,14 +9,20 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT_ROOT / "configs" / "c0_mock.yaml"
+ATTACK_CONFIG = PROJECT_ROOT / "configs" / "attacks" / "fgsm.yaml"
 
 
-def _run(script: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    script: str,
+    cwd: Path,
+    config: Path = CONFIG,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(PROJECT_ROOT / "scripts" / script), "--config", str(CONFIG)],
+        [sys.executable, str(PROJECT_ROOT / "scripts" / script), "--config", str(config)],
         cwd=cwd,
         check=False,
         capture_output=True,
@@ -74,3 +80,35 @@ def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
     assert 0.0 <= metrics["auc"] <= 1.0
     sha = run_manifest["environment"]["git_sha"]
     assert sha == "unknown" or len(sha) == 40
+
+    attack = _run("04_run_attacks.py", tmp_path, ATTACK_CONFIG)
+    assert attack.returncode == 0, attack.stderr
+    attack_payload = json.loads(attack.stdout)
+    assert attack_payload["exp_id"] == "EXP-MOCK-FGSM"
+    assert attack_payload["source_exp_id"] == "EXP-MOCK-001"
+    assert len(attack_payload["runs"]) == 3
+    assert all(run["from_cache"] is False for run in attack_payload["runs"])
+    assert all(len(run["cache_key"]) == 64 for run in attack_payload["runs"])
+    assert all(run["n_examples"] == 20 for run in attack_payload["runs"])
+    assert all(run["n_changed"] > 0 for run in attack_payload["runs"])
+
+    adversarial_dir = tmp_path / "results" / "adversarial"
+    cache_keys = [run["cache_key"] for run in attack_payload["runs"]]
+    assert len(set(cache_keys)) == 3
+    for cache_key in cache_keys:
+        artifact = adversarial_dir / f"{cache_key}.pt"
+        manifest = adversarial_dir / f"{cache_key}.json"
+        assert artifact.exists()
+        assert manifest.exists()
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+        assert metadata["artifact_sha256"] == _sha256(artifact)
+        assert metadata["split_hash"] == _sha256(splits_dir / "test.parquet")
+        payload = torch.load(artifact, map_location="cpu", weights_only=True)
+        assert payload["adv_input_ids"].shape[0] == 20
+        assert bool((payload["adv_input_ids"] != payload["clean_input_ids"]).any())
+
+    cached = _run("04_run_attacks.py", tmp_path, ATTACK_CONFIG)
+    assert cached.returncode == 0, cached.stderr
+    cached_payload = json.loads(cached.stdout)
+    assert [run["cache_key"] for run in cached_payload["runs"]] == cache_keys
+    assert all(run["from_cache"] is True for run in cached_payload["runs"])

@@ -162,6 +162,38 @@ def build_c0(cfg: ModelConfig) -> nn.Module:
     return model
 
 
+def load_c0(cfg: ModelConfig, weights_path: str | Path) -> nn.Module:
+    """Load a fine-tuned C0 checkpoint for evaluation or attacks.
+
+    ``weights_path`` may point at the checkpoint directory or at its
+    ``pytorch_model.bin``. The returned model is in evaluation mode.
+    """
+
+    path = Path(weights_path)
+    if path.is_file():
+        path = path.parent
+    if not path.exists():
+        raise FileNotFoundError(f"No existe el checkpoint de C0: {path}")
+
+    if cfg.use_mock:
+        checkpoint = path / "pytorch_model.bin"
+        if not checkpoint.exists():
+            raise FileNotFoundError(f"Falta {checkpoint}")
+        model = build_c0(cfg)
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+    else:
+        model = AutoModelForSequenceClassification.from_pretrained(
+            path,
+            num_labels=cfg.num_labels,
+            trust_remote_code=True,
+            local_files_only=True,
+        )
+
+    model.eval()
+    return model
+
+
 def evaluate(
     model: nn.Module,
     loader: DataLoader,
