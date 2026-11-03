@@ -16,13 +16,13 @@ reportan `Clean AUC`, `ASR` y `Delta AUC`.
 | Fase | Alcance | Estado |
 |---|---|---|
 | 0 | Higiene, Git, documentación, gates de calidad | Completada |
-| 1 | C0: `Data` + `Model` + configuración + runs | **Pendiente** |
+| 1 | C0: `Data` + `Model` + configuración + runs | Completada |
 | 2 | `Attack` (FGSM/PGD) | Pendiente |
 | 3 | `Plasticity` (C1) | Pendiente |
 | 4 | `Metrics` + tracking | Pendiente |
 
-> **Aviso:** la Fase 1 todavía no está implementada. Los comandos de "Uso
-> rápido" y las rutas marcadas como planificadas aún no existen.
+> El pipeline mock de C0 corre de extremo a extremo sin GPU ni descargas. Las
+> fases 2–4 todavía no están implementadas.
 
 El detalle vive en [`docs/STATUS.md`](docs/STATUS.md). `ARCHITECTURE.md` es la
 especificación objetivo; `docs/STATUS.md` es la fuente de verdad sobre lo que
@@ -44,18 +44,18 @@ pip install -r requirements.lock
 python -m pip check
 ```
 
-## Uso rápido (mock, sin GPU ni descargas) — planificado para Fase 1
+## Uso rápido (mock, sin GPU ni descargas)
 
-Cuando la Fase 1 esté cerrada, estos comandos generarán un dataset sintético,
-escribirán los splits y entrenarán un C0 diminuto:
+Genera un dataset sintético con mismatches y bulges, escribe los splits y
+entrena un C0 diminuto:
 
 ```bash
-# Aún no disponible: scripts/ no existe hasta cerrar la Fase 1
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
 ```
 
-Artefactos esperados al cerrar la Fase 1:
+Para repetir un `exp_id` existente, añade `--force` al segundo comando. Los
+artefactos quedan así:
 
 ```text
 data/raw/circle_seq_mock/synthetic_circle_seq.parquet
@@ -67,7 +67,7 @@ results/runs/EXP-MOCK-001/run_manifest.json
 results/runs/EXP-MOCK-001/metrics.json
 ```
 
-## Uso con DNABERT-2 — planificado para Fase 1
+## Uso con DNABERT-2
 
 ```bash
 # Pesos con revisión inmutable
@@ -76,10 +76,11 @@ hf download zhihan1996/DNABERT-2-117M \
   --local-dir models/pretrained/DNABERT-2-117M
 
 # Datos reales en data/raw/circle_seq/ (csv, tsv o parquet)
-# Aún no disponible: scripts/ no existe hasta cerrar la Fase 1
 python scripts/01_prepare_data.py --config configs/c0_dnabert2.yaml
 python scripts/02_finetune_c0.py --config configs/c0_dnabert2.yaml
 ```
+
+Este camino descarga pesos y tokenizer; no está cubierto por la suite rápida.
 
 DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. Si el host no
 tiene `flash-attn`, se usa `attn_implementation="eager"`.
@@ -92,15 +93,15 @@ docs/
   STATUS.md         Estado real del proyecto y decisiones
   CONTEXT.md        Glosario de dominio
   adr/              Decisiones difíciles de revertir
-scripts/            Orquestación fina (planificado, Fase 1)
+scripts/            Orquestación fina (01 datos, 02 fine-tuning C0)
 src/darwin_ann/
-  config.py         Carga y resolución de configuración (planificado)
+  config.py         Carga y resolución de configuración
   data.py           Ingesta, validación, splits y DataLoaders
-  model.py          Construcción y fine-tuning de C0
-  reproducibility.py Semillas y determinismo (planificado)
-  artifacts.py      Escritura atómica write-once y hashes (planificado)
-  runs.py           RunManifest y layout results/runs/{exp_id} (planificado)
-  tokenization.py   Tokenizer real y adaptador mock (planificado)
+  model.py          Construcción, evaluación y fine-tuning de C0
+  reproducibility.py Semillas y determinismo
+  artifacts.py      Escritura atómica write-once y hashes
+  runs.py           RunManifest y layout results/runs/{exp_id}
+  tokenization.py   Tokenizer real y adaptador mock
   vendor/           GenoArmory vendorizado (MIT)
 tests/              Suite de contrato por módulo
 ```

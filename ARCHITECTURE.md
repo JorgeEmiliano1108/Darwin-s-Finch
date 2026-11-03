@@ -106,8 +106,14 @@ Los cinco módulos son módulos profundos: una interfaz pequeña expone el compo
 ```python
 def load_circle_seq(cfg: DataConfig) -> pd.DataFrame: ...
 
+def validate_circle_seq(df: pd.DataFrame) -> pd.DataFrame: ...
+
+def prepare_splits(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame]: ...
+
+def load_splits(cfg: DataConfig) -> dict[str, pd.DataFrame]: ...
+
 def build_dataloaders(
-    df: pd.DataFrame,
+    splits: dict[str, pd.DataFrame],
     tokenizer: PreTrainedTokenizerBase,
     cfg: DataConfig,
 ) -> dict[str, DataLoader]: ...
@@ -123,26 +129,42 @@ def build_dataloaders(
 |---|---|---|
 | `record_id` | string | Único |
 | `guide_id` | string | Agrupa los registros de una misma guía |
-| `guide_seq` | string | 20 nt, alfabeto `ACGT` |
-| `target_seq` | string | Longitud alineada con `guide_seq` |
+| `guide_seq` | string | 20 nt sin gaps, alfabeto `ACGT-` |
+| `target_seq` | string | Longitud alineada con `guide_seq`; `-` representa un gap |
 | `label` | int8 | `1` = sitio off-target activo; `0` = negativo |
 | `chrom` | string | Cromosoma de referencia |
 | `pos` | int64 | Coordenada 1-based |
 | `strand` | string | `+` o `-` |
-| `mismatches` | int16 | Número de mismatches guía-target |
+| `mismatches` | int16 | Mismatches guía-target, excluyendo gaps |
 | `bulge_type` | string | `none`, `DNA` o `RNA` |
 | `source_assay` | string | `CIRCLE-Seq` |
 
-- Rechaza secuencias fuera de `ACGT`, longitudes distintas, `label` fuera de `{0,1}` y duplicados `(guide_seq, target_seq)`.
+- Rechaza caracteres fuera de `ACGT-`, longitudes alineadas distintas, `guide_seq`
+  sin exactamente 20 bases, `label` fuera de `{0,1}` y duplicados
+  `(guide_seq, target_seq)`.
+- Un gap en `target_seq` es un bulge DNA; un gap en `guide_seq` es un bulge RNA.
+  `bulge_type` debe coincidir con el lado del gap (ADR-0006).
 - Los negativos deben estar presentes en el crudo o generarse en `01_prepare_data.py` con semilla registrada; nunca se generan dentro del entrenamiento.
+
+**Contrato de `prepare_splits` / `load_splits`**
+
+- `prepare_splits` asigna guías completas y escribe `{train,val,test}.parquet` y
+  `manifest.json` con `write_once`.
+- Splits `train`, `val`, `test` con `guide_id` disjuntos; proporciones `80/10/10`
+  por registro y por positivos, estratificadas por `label`.
+- Tolerancia `±3 pp`, ampliada a `1.5 × mayor cuota de una guía` cuando la
+  granularidad lo exige (ADR-0008).
+- Cada split debe contener ambas clases; si no, `prepare_splits` falla.
+- `load_splits` lee los Parquet y verifica los SHA-256 del manifiesto.
 
 **Contrato de `build_dataloaders`**
 
-- Tokenizer: `AutoTokenizer.from_pretrained(..., trust_remote_code=True)`.
+- Tokenizer inyectado: `AutoTokenizer.from_pretrained(..., trust_remote_code=True)`
+  o el adaptador mock de `tokenization.py`.
 - `max_length=128`, `padding="max_length"`, `truncation=True`.
-- Splits `train`, `val`, `test` con `guide_id` disjuntos; proporciones `80/10/10`, estratificadas por `label`.
-- Manifiestos en `data/splits/{split}.parquet` y `data/splits/manifest.json` con SHA-256.
-- `DataLoader` con `shuffle=True` solo en `train`; `worker_init_fn` y `generator` derivados de `cfg.seed`.
+- Es puro: no calcula ni escribe splits ni artefactos.
+- `DataLoader` con `shuffle=True` solo en `train`; `worker_init_fn` y `generator`
+  derivados de `cfg.seed` mediante `reproducibility.py`.
 
 ### 2.2 `Model`
 
@@ -151,11 +173,21 @@ def build_dataloaders(
 ```python
 def build_c0(cfg: ModelConfig) -> nn.Module: ...
 
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    device: str | torch.device = "auto",
+) -> EvalResult: ...
+
 def finetune_c0(
     model: nn.Module,
     train_loader: DataLoader,
     val_loader: DataLoader,
     cfg: TrainConfig,
+    *,
+    app_config: AppConfig | None = None,
+    test_loader: DataLoader | None = None,
+    data_info: dict | None = None,
 ) -> Path: ...
 ```
 
@@ -166,14 +198,27 @@ def finetune_c0(
 - Congela embeddings solo si `cfg.freeze_embeddings=True`; por defecto se fine-tunea el encoder completo.
 - `cfg.use_mock=True` construye un clasificador local diminuto con la misma interfaz, sin descargar pesos; se usa en tests.
 
+**Contrato de `evaluate`**
+
+- Devuelve `EvalResult(loss, auc, accuracy, n_examples, positive_rate)`.
+- Un split vacío o con una sola clase falla explícitamente; nunca se convierte
+  un AUC indefinido en `0.0`.
+
 **Contrato de `finetune_c0`**
 
 - Optimizador `AdamW`, `lr=3e-5`, `weight_decay=0.01`, warmup `10%`, grad clipping `1.0`.
-- `batch_size=32`, `epochs=5`, early stopping con `patience=2` sobre `val_auc`; el tamaño efectivo del batch lo fija el `DataLoader` de `Data` y `TrainConfig.batch_size` se registra en el manifest.
+- `epochs=5`, early stopping con `patience=2` sobre `val_auc`; el tamaño de batch
+  lo fija `data.batch_size` y se registra en la configuración resuelta.
 - Mixed precision `bf16` si el dispositivo lo soporta; si no, `fp16` con `GradScaler`; en CPU, `fp32`.
-- Guarda en `models/c0/{run_id}/`: `pytorch_model.bin`, `config.json`, `tokenizer/`, `resolved_config.yaml`, `training_history.json` y `run_manifest.json`.
-- `tokenizer/` se copia desde `TrainConfig.tokenizer_dir` cuando se proporciona; el módulo no descarga ni construye tokenizers.
-- Devuelve la ruta del directorio del run con el checkpoint del mejor epoch.
+- Pesos en `models/{modelo}/{exp_id}/`: `pytorch_model.bin`, `config.json` y,
+  si se proporciona `TrainConfig.tokenizer_dir`, `tokenizer/`.
+- Procedencia en `results/runs/{exp_id}/`: `run_manifest.json`, `metrics.json`,
+  `resolved_config.yaml` y `training_history.json` (ADR-0009).
+- El manifiesto registra `git_sha`, entorno, revisión HF, configuración resuelta,
+  hashes de datos/splits y hash de los pesos.
+- Los artefactos son write-once: un `exp_id` existente falla salvo
+  `overwrite=True`, que borra ese run y sus pesos antes de reintentar.
+- Devuelve la ruta del directorio de procedencia (`results/runs/{exp_id}`).
 
 ### 2.3 `Attack`
 
@@ -252,7 +297,7 @@ def apply_synaptic_diversity(
 - `sparsity=0.30`, `schedule="magnitude"` como configuración inicial.
 - Pruning global por magnitud sobre pesos lineales de las capas 1–11 del encoder.
 - Excluye embeddings, `LayerNorm`, bias y la cabeza de clasificación.
-- Materializa máscaras binarias persistentes en `models/c1/{run_id}/pruning_masks.pt`; el forward aplica `weight * mask`.
+- Materializa máscaras binarias persistentes en `models/c1/{exp_id}/pruning_masks.pt`; el forward aplica `weight * mask`.
 - `sparsity` debe estar en `[0, 0.9]`; el modelo resultante conserva la firma `forward(input_ids, attention_mask) -> logits`.
 
 **Contrato de `apply_synaptic_diversity`**
@@ -340,26 +385,31 @@ Darwin-ANN/
 │       └── manifest.json
 ├── docs/
 │   └── adr/
-│       ├── 0001-synaptic-diversity.md
-│       ├── 0002-epsilon-l0-budget.md
-│       ├── 0003-pruning-schedule.md
-│       ├── 0004-token-fgsm-projection.md
-│       └── 0005-genoarmory-vendoring.md
+│       ├── 0005-genoarmory-vendoring.md
+│       ├── 0006-bulge-representation.md
+│       ├── 0007-single-config-resolution.md
+│       ├── 0008-guide-disjoint-stratified-split.md
+│       └── 0009-run-artifact-layout.md
 ├── models/
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/
 │   ├── c0/
-│   │   └── {run_id}/
+│   │   └── {exp_id}/
 │   └── c1/
-│       └── {run_id}/
+│       └── {exp_id}/
 ├── src/
 │   └── darwin_ann/
 │       ├── __init__.py
+│       ├── config.py
 │       ├── data.py
 │       ├── model.py
 │       ├── attack.py
 │       ├── plasticity.py
 │       ├── metrics.py
+│       ├── reproducibility.py
+│       ├── artifacts.py
+│       ├── runs.py
+│       ├── tokenization.py
 │       └── vendor/
 │           └── genoarmory/
 │               ├── GenoArmory.py
@@ -379,7 +429,10 @@ Darwin-ANN/
 │   ├── checkpoints/
 │   └── runs/
 │       └── {exp_id}/
-│           └── run_manifest.json
+│           ├── run_manifest.json
+│           ├── metrics.json
+│           ├── resolved_config.yaml
+│           └── training_history.json
 └── tests/
     ├── test_data.py
     ├── test_model.py
@@ -402,7 +455,9 @@ Reglas de rutas:
 1. **Cargar configuración y fijar semillas.** Leer `configs/base.yaml` + el YAML del experimento, resolver herencia y ejecutar `set_global_seed(cfg.seed)`.
 2. **Ingesta CIRCLE-Seq.** `load_circle_seq()` valida el esquema de `data/raw/circle_seq/`, normaliza a `data/processed/circle_seq.parquet` y rechaza duplicados o secuencias inválidas.
 3. **Splits guía-disjuntos.** Generar `train/val/test` con `guide_id` disjuntos, estratificación por `label` y manifiestos SHA-256 en `data/splits/`.
-4. **Tokenización.** `build_dataloaders()` aplica el tokenizer BPE de DNABERT-2 con `max_length=128` y devuelve `DataLoader` deterministas.
+4. **Tokenización.** `load_splits()` lee los splits verificados y
+   `build_dataloaders()` aplica el tokenizer BPE de DNABERT-2 con
+   `max_length=128` y devuelve `DataLoader` deterministas.
 5. **Fine-tuning C0.** `finetune_c0()` entrena el clasificador binario con early stopping sobre `val_auc` y guarda checkpoint, tokenizer y configuración resuelta.
 6. **Evaluación limpia de C0 + sanity check.** `compute_clean_auc()` sobre `test` produce `clean_auc_c0`; `compute_trivial_baseline()` calcula `majority_auc`, `random_auc` y `majority_acc`. Gate: `clean_auc_c0 >= max(0.55, random_auc + 0.05)`. Si falla, el run se marca `valid=false`, no se generan ataques y no se reporta ASR ni Delta AUC; permanece en `Pendiente`.
 7. **Generación adversarial.** `run_fgsm_attack()` y `run_pgd_attack()` se ejecutan para cada par `(epsilon, iterations)` de la matriz; los artefactos se cachean por hash.
@@ -426,14 +481,14 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 <!-- TRACKING:START -->
 | ID Experimento | Modelo (C0/C1) | Ataque (None/FGSM/PGD) | Epsilon | Iteraciones | Clean AUC | ASR | Delta AUC | Estado (Pendiente/En curso/Completado) |
 |---|---|---|---|---|---|---|---|---|
-| EXP-000 | C0 | None | 0.00 | 0 | 0.912 | 0.000 | 0.000 | Completado |
+| — | — | — | — | — | — | — | — | Pendiente |
 <!-- TRACKING:END -->
 
 Contrato de `results/metrics/{exp_id}.json`:
 
 ```json
 {
-  "exp_id": "EXP-000",
+  "exp_id": "EXP-EXAMPLE",
   "model": "C0",
   "attack": "None",
   "epsilon": 0.0,
@@ -449,7 +504,7 @@ Contrato de `results/metrics/{exp_id}.json`:
   "sanity_margin": 0.412,
   "valid": true,
   "status": "Completado",
-  "run_manifest": "results/runs/EXP-000/run_manifest.json"
+  "run_manifest": "results/runs/EXP-EXAMPLE/run_manifest.json"
 }
 ```
 
