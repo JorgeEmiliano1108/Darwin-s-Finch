@@ -6,7 +6,6 @@ import random
 from pathlib import Path
 
 import pandas as pd
-import torch
 from torch.utils.data import DataLoader
 
 from darwin_ann.config import DataConfig
@@ -15,38 +14,14 @@ from darwin_ann.data import (
     build_dataloaders,
     prepare_splits,
 )
+from darwin_ann.tokenization import CharTokenizer
 
-
-class CharTokenizer:
-    """Minimal deterministic tokenizer that satisfies the DataLoader contract."""
-
-    def __call__(
-        self,
-        sequences: str | list[str],
-        max_length: int = 128,
-        padding: str = "max_length",
-        truncation: bool = True,
-        return_tensors: str = "pt",
-    ) -> dict[str, torch.Tensor]:
-        assert max_length == 128
-        assert padding == "max_length"
-        assert truncation is True
-        assert return_tensors == "pt"
-
-        if isinstance(sequences, str):
-            sequences = [sequences]
-
-        vocab = {"A": 1, "C": 2, "G": 3, "T": 4, "-": 5}
-        rows: list[list[int]] = []
-        for sequence in sequences:
-            sequence = sequence[:max_length]
-            row = [vocab[base] for base in sequence]
-            row.extend([0] * (max_length - len(row)))
-            rows.append(row)
-
-        input_ids = torch.tensor(rows, dtype=torch.long)
-        attention_mask = (input_ids != 0).long()
-        return {"input_ids": input_ids, "attention_mask": attention_mask}
+__all__ = [
+    "CharTokenizer",
+    "make_data_config",
+    "make_loaders",
+    "make_synthetic_df",
+]
 
 
 def make_synthetic_df(

@@ -20,10 +20,13 @@ from darwin_ann.data import (
 )
 from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0
 from darwin_ann.reproducibility import seed_worker, seeded_generator, set_global_seed
+from darwin_ann.tokenization import ACGTTokenSpace, CharTokenizer, build_tokenizer
 
 __all__ = [
+    "ACGTTokenSpace",
     "AppConfig",
     "AttackConfig",
+    "CharTokenizer",
     "DataConfig",
     "EvalResult",
     "ModelConfig",
@@ -31,6 +34,7 @@ __all__ = [
     "TrainConfig",
     "build_c0",
     "build_dataloaders",
+    "build_tokenizer",
     "evaluate",
     "finetune_c0",
     "generate_synthetic_circle_seq",
