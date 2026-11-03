@@ -205,21 +205,28 @@ class PlasticityConfig:
 
 @dataclass(frozen=True)
 class AttackConfig:
-    """Attack matrix configuration (used from Phase 2 onwards)."""
+    """Attack matrix and adversarial cache configuration."""
 
     attack: str = "fgsm"
     epsilon: tuple[float, ...] = (0.01, 0.05, 0.10)
     iterations: tuple[int, ...] = (1,)
+    results_dir: Path = Path("results/adversarial")
+    source_exp_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "epsilon", tuple(float(value) for value in self.epsilon))
         object.__setattr__(self, "iterations", tuple(int(value) for value in self.iterations))
+        object.__setattr__(self, "results_dir", Path(self.results_dir))
+        if self.source_exp_id is not None:
+            object.__setattr__(self, "source_exp_id", validate_exp_id(self.source_exp_id))
         if self.attack not in {"fgsm", "pgd"}:
             raise ValueError("attack debe ser 'fgsm' o 'pgd'")
         if not self.epsilon or any(not 0.0 <= value <= 1.0 for value in self.epsilon):
             raise ValueError("epsilon debe contener valores en [0, 1]")
         if not self.iterations or any(value < 1 for value in self.iterations):
             raise ValueError("iterations debe contener enteros >= 1")
+        if self.attack == "fgsm" and any(value != 1 for value in self.iterations):
+            raise ValueError("fgsm solo admite iterations=1")
 
 
 @dataclass(frozen=True)

@@ -19,7 +19,13 @@ def _write(path: Path, content: str) -> Path:
 
 @pytest.mark.parametrize(
     "name",
-    ["c0_mock.yaml", "c0_dnabert2.yaml", "c1_pruning.yaml"],
+    [
+        "c0_mock.yaml",
+        "c0_dnabert2.yaml",
+        "c1_pruning.yaml",
+        "attacks/fgsm.yaml",
+        "attacks/pgd.yaml",
+    ],
 )
 def test_every_experiment_config_loads(name: str) -> None:
     app = load_config(CONFIGS / name)
@@ -27,6 +33,35 @@ def test_every_experiment_config_loads(name: str) -> None:
     assert isinstance(app, AppConfig)
     assert app.seed == app.data.seed == app.training.seed
     assert app.exp_id == app.training.exp_id
+
+
+def test_attack_configs_are_full_configs_with_their_own_exp_id() -> None:
+    fgsm = load_config(CONFIGS / "attacks" / "fgsm.yaml")
+    pgd = load_config(CONFIGS / "attacks" / "pgd.yaml")
+
+    assert fgsm.attack is not None
+    assert fgsm.attack.attack == "fgsm"
+    assert fgsm.attack.iterations == (1,)
+    assert fgsm.attack.source_exp_id == "EXP-MOCK-001"
+    assert fgsm.data.splits_dir == Path("data/splits_mock")
+    assert fgsm.exp_id == "EXP-MOCK-FGSM"
+    assert fgsm.training.exp_id == fgsm.exp_id
+
+    assert pgd.attack is not None
+    assert pgd.attack.attack == "pgd"
+    assert pgd.attack.iterations == (10, 20)
+    assert pgd.exp_id == "EXP-MOCK-PGD"
+
+
+def test_fgsm_rejects_iterations_other_than_one(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {}\nmodel: {}\ntraining: {}\n"
+        "attack: {attack: fgsm, epsilon: [0.1], iterations: [2]}\n",
+    )
+
+    with pytest.raises(ValueError, match="iterations=1"):
+        load_config(path)
 
 
 def test_defaults_are_resolved_recursively() -> None:

@@ -1,3 +1,14 @@
-attack: fgsm
-epsilon: [0.01, 0.05, 0.10]
-iterations: 1
+defaults:
+  - ../c0_mock
+
+exp_id: EXP-MOCK-FGSM
+
+attack:
+  attack: fgsm
+  epsilon: [0.01, 0.05, 0.10]
+  iterations: [1]
+  results_dir: results/adversarial
+  source_exp_id: EXP-MOCK-001
+
+training:
+  device: cpu
