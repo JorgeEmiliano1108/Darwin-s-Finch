@@ -1,0 +1,257 @@
+"""Contract tests for token-level FGSM/PGD and the adversarial cache (ADR-0010)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from darwin_ann.attack import (
+    AttackContext,
+    attack_cache_key,
+    l0_budget,
+    run_attack,
+    run_fgsm_attack,
+    run_pgd_attack,
+)
+from darwin_ann.config import ModelConfig
+from darwin_ann.model import build_c0
+from darwin_ann.tokenization import CharTokenizer, token_space_for
+
+SEQUENCES = (
+    "ACGTACGTACGTACGTACGTACGT",
+    "ACGT-ACGTACGTACGTACGTACGA",
+)
+
+
+def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
+    encodings = tokenizer(list(SEQUENCES), max_length=max_length, padding="max_length")
+    return [
+        {
+            "input_ids": encodings["input_ids"],
+            "attention_mask": encodings["attention_mask"],
+            "labels": torch.tensor([0, 1], dtype=torch.long),
+        }
+    ]
+
+
+def _context(
+    tmp_path: Path,
+    *,
+    model_hash: str = "model-hash",
+    split_hash: str = "split-hash",
+    max_length: int = 30,
+    results_dir: Path | None = None,
+    exp_id: str = "EXP-TEST",
+) -> AttackContext:
+    tokenizer = CharTokenizer()
+    torch.manual_seed(0)
+    return AttackContext(
+        model=build_c0(ModelConfig(use_mock=True)),
+        token_space=token_space_for(tokenizer),
+        model_hash=model_hash,
+        split_hash=split_hash,
+        max_length=max_length,
+        exp_id=exp_id,
+        results_dir=results_dir or tmp_path / "adversarial",
+    )
+
+
+def test_l0_budget_rounds_down_but_never_below_one() -> None:
+    assert l0_budget(0.10, 10) == 1
+    assert l0_budget(0.10, 100) == 10
+    assert l0_budget(0.05, 40) == 2
+    assert l0_budget(0.01, 100) == 1
+    assert l0_budget(0.0, 100) == 0
+    assert l0_budget(0.10, 0) == 0
+
+
+def test_attack_context_is_test_split_only() -> None:
+    with pytest.raises(ValueError, match="split 'test'"):
+        AttackContext(
+            model=build_c0(ModelConfig(use_mock=True)),
+            token_space=token_space_for(CharTokenizer()),
+            model_hash="m",
+            split_hash="s",
+            max_length=30,
+            split_name="val",
+        )
+
+
+def test_fgsm_returns_typed_result_and_respects_the_l0_budget(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    result = run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=7)
+
+    assert result.attack == "fgsm"
+    assert result.iterations == 1
+    assert result.seed == 7
+    assert result.epsilon == 0.10
+    assert result.from_cache is False
+    assert result.n_examples == 2
+    assert result.clean_logits.shape == result.adv_logits.shape == (2, 2)
+    assert torch.equal(result.clean_preds, result.clean_logits.argmax(dim=-1))
+    assert torch.equal(result.adv_preds, result.adv_logits.argmax(dim=-1))
+
+    token_space = context.token_space
+    candidates = torch.tensor(token_space.candidate_ids)
+    specials = {
+        token_space.pad_token_id,
+        token_space.cls_token_id,
+        token_space.sep_token_id,
+        token_space.unk_token_id,
+    }
+
+    changed = result.adv_input_ids != result.clean_input_ids
+    eligible = result.attention_mask.bool() & torch.isin(result.clean_input_ids, candidates)
+    assert bool((changed & ~eligible).sum() == 0)
+    assert result.n_changed > 0
+
+    for row in range(result.n_examples):
+        assert changed[row].sum() <= l0_budget(0.10, int(eligible[row].sum()))
+        for position in range(result.adv_input_ids.shape[1]):
+            before = int(result.clean_input_ids[row, position])
+            after = int(result.adv_input_ids[row, position])
+            if before in specials:
+                assert after == before
+            if after != before:
+                assert after in token_space.candidate_ids
+
+
+def test_fgsm_preserves_gaps_and_never_touches_specials(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    result = run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=3)
+
+    gap_id = context.token_space.token_id("-")
+    gap_positions = result.clean_input_ids == gap_id
+    assert bool(gap_positions.any())
+    assert torch.equal(
+        result.adv_input_ids[gap_positions],
+        result.clean_input_ids[gap_positions],
+    )
+
+
+def test_fgsm_is_deterministic(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    first = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "a"), epsilon=0.10, seed=11)
+    second = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "b"), epsilon=0.10, seed=11)
+
+    assert torch.equal(first.adv_input_ids, second.adv_input_ids)
+    assert torch.equal(first.adv_logits, second.adv_logits)
+
+
+def test_fgsm_cache_is_write_once_and_reused(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    context = _context(tmp_path)
+    first = run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
+
+    artifact = context.results_dir / f"{first.cache_key}.pt"
+    manifest_path = context.results_dir / f"{first.cache_key}.json"
+    assert artifact.exists()
+    assert manifest_path.exists()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["cache_key"] == first.cache_key
+    assert manifest["n_examples"] == first.n_examples
+    assert manifest["attack"] == "fgsm"
+
+    second = run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
+    assert second.from_cache is True
+    assert second.runtime_s == 0.0
+    assert torch.equal(first.adv_input_ids, second.adv_input_ids)
+    assert torch.equal(first.adv_logits, second.adv_logits)
+
+
+def test_cache_key_covers_provenance_and_attack_matrix(tmp_path: Path) -> None:
+    base = _context(tmp_path)
+    key = attack_cache_key(base, attack="fgsm", epsilon=0.10, iterations=1, seed=1)
+
+    assert key == attack_cache_key(base, attack="fgsm", epsilon=0.10, iterations=1, seed=1)
+    for other in (
+        _context(tmp_path, model_hash="other"),
+        _context(tmp_path, split_hash="other"),
+        _context(tmp_path, max_length=31),
+    ):
+        assert attack_cache_key(other, attack="fgsm", epsilon=0.10, iterations=1, seed=1) != key
+    assert attack_cache_key(base, attack="fgsm", epsilon=0.05, iterations=1, seed=1) != key
+    assert attack_cache_key(base, attack="fgsm", epsilon=0.10, iterations=1, seed=2) != key
+    assert attack_cache_key(base, attack="pgd", epsilon=0.10, iterations=2, seed=1) != key
+
+
+def test_cache_is_shared_across_exp_ids(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    first_context = _context(tmp_path, exp_id="EXP-A")
+    run_fgsm_attack(_loader(tokenizer), first_context, epsilon=0.10, seed=5)
+
+    second_context = _context(tmp_path, exp_id="EXP-B")
+    reused = run_fgsm_attack(_loader(tokenizer), second_context, epsilon=0.10, seed=5)
+    assert reused.from_cache is True
+
+
+def test_tampered_cache_is_rejected(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    context = _context(tmp_path)
+    result = run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
+
+    artifact = context.results_dir / f"{result.cache_key}.pt"
+    artifact.write_bytes(b"not-a-torch-artifact")
+
+    with pytest.raises(ValueError, match="no coincide con su manifiesto"):
+        run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
+
+
+def test_incomplete_cache_is_rejected(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    key = attack_cache_key(context, attack="fgsm", epsilon=0.10, iterations=1, seed=5)
+    context.results_dir.mkdir(parents=True)
+    (context.results_dir / f"{key}.pt").write_bytes(b"orphan")
+
+    with pytest.raises(ValueError, match="incompleta"):
+        run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=5)
+
+
+def test_pgd_is_deterministic_and_stays_in_the_l0_ball(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    first_context = _context(tmp_path / "a")
+    second_context = _context(tmp_path / "b")
+    first = run_pgd_attack(_loader(tokenizer), first_context, epsilon=0.10, iterations=3, seed=9)
+    second = run_pgd_attack(_loader(tokenizer), second_context, epsilon=0.10, iterations=3, seed=9)
+
+    assert first.attack == "pgd"
+    assert first.iterations == 3
+    assert torch.equal(first.adv_input_ids, second.adv_input_ids)
+    assert torch.equal(first.adv_logits, second.adv_logits)
+
+    candidates = torch.tensor(first_context.token_space.candidate_ids)
+    eligible = first.attention_mask.bool() & torch.isin(first.clean_input_ids, candidates)
+    for row in range(first.n_examples):
+        changed = first.adv_input_ids[row] != first.clean_input_ids[row]
+        assert int(changed.sum()) <= l0_budget(0.10, int(eligible[row].sum()))
+
+
+def test_pgd_with_one_iteration_matches_fgsm(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    fgsm = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "f"), epsilon=0.10, seed=4)
+    pgd = run_pgd_attack(
+        _loader(tokenizer),
+        _context(tmp_path / "p"),
+        epsilon=0.10,
+        iterations=1,
+        seed=4,
+    )
+
+    assert torch.equal(fgsm.adv_input_ids, pgd.adv_input_ids)
+
+
+def test_run_attack_rejects_invalid_configurations(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    loader = _loader(CharTokenizer())
+
+    with pytest.raises(ValueError, match="iterations"):
+        run_attack(loader, context, attack="fgsm", epsilon=0.1, iterations=2, seed=1)
+    with pytest.raises(ValueError, match="attack"):
+        run_attack(loader, context, attack="bim", epsilon=0.1, iterations=1, seed=1)
+    with pytest.raises(ValueError, match="epsilon"):
+        run_attack(loader, context, attack="fgsm", epsilon=1.5, iterations=1, seed=1)
+    with pytest.raises(ValueError, match="iterations"):
+        run_pgd_attack(loader, context, epsilon=0.1, iterations=0, seed=1)
