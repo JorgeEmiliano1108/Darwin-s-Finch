@@ -16,10 +16,13 @@ reportan `Clean AUC`, `ASR` y `Delta AUC`.
 | Fase | Alcance | Estado |
 |---|---|---|
 | 0 | Higiene, Git, documentación, gates de calidad | Completada |
-| 1 | C0: `Data` + `Model` + configuración + runs | Completada |
+| 1 | C0: `Data` + `Model` + configuración + runs | **Pendiente** |
 | 2 | `Attack` (FGSM/PGD) | Pendiente |
 | 3 | `Plasticity` (C1) | Pendiente |
 | 4 | `Metrics` + tracking | Pendiente |
+
+> **Aviso:** la Fase 1 todavía no está implementada. Los comandos de "Uso
+> rápido" y las rutas marcadas como planificadas aún no existen.
 
 El detalle vive en [`docs/STATUS.md`](docs/STATUS.md). `ARCHITECTURE.md` es la
 especificación objetivo; `docs/STATUS.md` es la fuente de verdad sobre lo que
@@ -41,27 +44,30 @@ pip install -r requirements.lock
 python -m pip check
 ```
 
-## Uso rápido (mock, sin GPU ni descargas)
+## Uso rápido (mock, sin GPU ni descargas) — planificado para Fase 1
 
-Genera un dataset sintético, escribe splits y entrena un C0 diminuto:
+Cuando la Fase 1 esté cerrada, estos comandos generarán un dataset sintético,
+escribirán los splits y entrenarán un C0 diminuto:
 
 ```bash
+# Aún no disponible: scripts/ no existe hasta cerrar la Fase 1
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
 ```
 
-Artefactos esperados:
+Artefactos esperados al cerrar la Fase 1:
 
 ```text
-data/processed/circle_seq.parquet
-data/splits/{train,val,test}.parquet
-data/splits/manifest.json
+data/raw/circle_seq_mock/synthetic_circle_seq.parquet
+data/processed/circle_seq_mock.parquet
+data/splits_mock/{train,val,test}.parquet
+data/splits_mock/manifest.json
 models/c0/EXP-MOCK-001/pytorch_model.bin
 results/runs/EXP-MOCK-001/run_manifest.json
 results/runs/EXP-MOCK-001/metrics.json
 ```
 
-## Uso con DNABERT-2
+## Uso con DNABERT-2 — planificado para Fase 1
 
 ```bash
 # Pesos con revisión inmutable
@@ -70,6 +76,7 @@ hf download zhihan1996/DNABERT-2-117M \
   --local-dir models/pretrained/DNABERT-2-117M
 
 # Datos reales en data/raw/circle_seq/ (csv, tsv o parquet)
+# Aún no disponible: scripts/ no existe hasta cerrar la Fase 1
 python scripts/01_prepare_data.py --config configs/c0_dnabert2.yaml
 python scripts/02_finetune_c0.py --config configs/c0_dnabert2.yaml
 ```
@@ -85,15 +92,15 @@ docs/
   STATUS.md         Estado real del proyecto y decisiones
   CONTEXT.md        Glosario de dominio
   adr/              Decisiones difíciles de revertir
-scripts/            Orquestación fina (sin lógica de dominio)
+scripts/            Orquestación fina (planificado, Fase 1)
 src/darwin_ann/
-  config.py         Carga y resolución de configuración
+  config.py         Carga y resolución de configuración (planificado)
   data.py           Ingesta, validación, splits y DataLoaders
   model.py          Construcción y fine-tuning de C0
-  reproducibility.py Semillas y determinismo
-  artifacts.py      Escritura atómica write-once y hashes
-  runs.py           RunManifest y layout results/runs/{exp_id}
-  tokenization.py   Tokenizer real y adaptador mock
+  reproducibility.py Semillas y determinismo (planificado)
+  artifacts.py      Escritura atómica write-once y hashes (planificado)
+  runs.py           RunManifest y layout results/runs/{exp_id} (planificado)
+  tokenization.py   Tokenizer real y adaptador mock (planificado)
   vendor/           GenoArmory vendorizado (MIT)
 tests/              Suite de contrato por módulo
 ```

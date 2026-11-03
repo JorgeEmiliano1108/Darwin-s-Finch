@@ -3,14 +3,18 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-11-01.
+> Última actualización: 2026-11-02.
+>
+> **Aviso:** la Fase 0 (higiene, Git, documentación y gates) está cerrada. La
+> Fase 1 **no está implementada todavía**; los módulos y comandos que aparecen
+> como "Planificado" no existen aún.
 
 ## Fases
 
 | Fase | Alcance | Estado | Criterio de salida |
 |---|---|---|---|
 | 0 | Higiene, Git, docs, gates | **Completada** | Historial de commits, ruff limpio, pytest verde, estado honesto |
-| 1 | C0: Data + Model + config + runs | **Completada** | `c0_mock` corre de extremo a extremo y produce manifiesto verificable |
+| 1 | C0: Data + Model + config + runs | **Pendiente** | `c0_mock` corre de extremo a extremo y produce manifiesto verificable |
 | 2 | Attack (FGSM/PGD) | Pendiente | Ataques cacheados por procedencia sobre C0 |
 | 3 | Plasticity (C1) | Pendiente | C1 con máscaras persistentes y diversidad sináptica |
 | 4 | Metrics + tracking | Pendiente | ASR/Delta AUC y tabla autogenerada |
@@ -20,17 +24,17 @@
 
 | Módulo | Fichero | Estado |
 |---|---|---|
-| Configuración | `src/darwin_ann/config.py` | Implementado: `AppConfig`, `load_config`, herencia `defaults:` |
-| Reproducibilidad | `src/darwin_ann/reproducibility.py` | Implementado: `set_global_seed`, `seeded_generator` |
-| Artefactos | `src/darwin_ann/artifacts.py` | Implementado: `write_once` atómico + hashes |
-| Runs | `src/darwin_ann/runs.py` | Implementado: `RunManifest` en `results/runs/{exp_id}` |
-| Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real + adaptador mock |
-| `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `prepare_splits`, `load_splits`, `build_dataloaders` |
-| `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `finetune_c0`, `evaluate` |
+| Configuración | `src/darwin_ann/config.py` | **Planificado** (Fase 1) |
+| Reproducibilidad | `src/darwin_ann/reproducibility.py` | **Planificado** (Fase 1) |
+| Artefactos | `src/darwin_ann/artifacts.py` | **Planificado** (Fase 1) |
+| Runs | `src/darwin_ann/runs.py` | **Planificado** (Fase 1) |
+| Tokenización | `src/darwin_ann/tokenization.py` | **Planificado** (Fase 1) |
+| `Data` | `src/darwin_ann/data.py` | Implementado con contrato antiguo; refactor de Fase 1 pendiente |
+| `Model` | `src/darwin_ann/model.py` | Implementado con contrato antiguo; refactor de Fase 1 pendiente |
 | `Attack` | — | **No existe** |
 | `Plasticity` | — | **No existe** |
 | `Metrics` | — | **No existe** (solo un `metrics.json` mínimo en Fase 1) |
-| Orquestación | `scripts/01`, `scripts/02` | Implementado para C0 |
+| Orquestación | `scripts/01`, `scripts/02` | **Planificado** (Fase 1) |
 
 ## Decisiones tomadas (2026-11-01)
 
@@ -44,7 +48,10 @@
 | D6 | Lock: se mantiene `requirements.lock`; migración a `uv.lock` en Fase 5 | Pendiente |
 | D7 | `skills-main/` fuera del repo (ignorado en `.gitignore`) | `.gitignore` |
 
-## Contratos verificados
+## Contratos objetivo de la Fase 1 (ninguno verificado todavía)
+
+Estos contratos están decididos y documentados, pero **el código actual aún no
+los cumple**. Se verificarán al cerrar la Fase 1.
 
 - Una sola semilla declarada en YAML (`seed` de nivel superior).
 - `defaults:` se resuelve de forma recursiva y se detectan ciclos.
@@ -70,10 +77,17 @@
 
 ## Verificación
 
+Disponible hoy:
+
 ```bash
 python -m pytest -q
 python -m ruff check .
 python -m ruff format --check .
+```
+
+Disponible al cerrar la Fase 1:
+
+```bash
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
 ```
