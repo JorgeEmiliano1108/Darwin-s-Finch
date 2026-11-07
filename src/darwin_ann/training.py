@@ -6,6 +6,7 @@ import contextlib
 import json
 import math
 import shutil
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ def finetune_c0(
     app_config: AppConfig | None = None,
     test_loader: DataLoader | None = None,
     data_info: dict[str, Any] | None = None,
+    checkpoint_hook: Callable[[Path], None] | None = None,
+    training_extra: dict[str, Any] | None = None,
 ) -> Path:
     """Fine-tune a classifier with early stopping on validation AUC.
 
@@ -154,7 +157,9 @@ def finetune_c0(
     evaluation_split = "test" if test_loader is not None else "val"
     eval_result = evaluate(model, evaluation_loader, device)
 
-    _save_weights(model, checkpoint_dir, cfg)
+    save_checkpoint(model, checkpoint_dir, cfg)
+    if checkpoint_hook is not None:
+        checkpoint_hook(checkpoint_dir)
     _write_run_artifacts(
         directory=directory,
         checkpoint_dir=checkpoint_dir,
@@ -171,6 +176,7 @@ def finetune_c0(
         data_info=data_info or {},
         device=device,
         use_amp=use_amp,
+        training_extra=training_extra,
     )
     return directory
 
@@ -230,7 +236,8 @@ def _autocast(use_amp: bool, amp_dtype: torch.dtype) -> Any:
     return torch.autocast(device_type="cuda", dtype=amp_dtype)
 
 
-def _save_weights(model: nn.Module, checkpoint_dir: Path, cfg: TrainConfig) -> None:
+def save_checkpoint(model: nn.Module, checkpoint_dir: Path, cfg: TrainConfig) -> None:
+    """Write model weights, config and tokenizer under ``checkpoint_dir``."""
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     if hasattr(model, "save_pretrained"):
@@ -270,6 +277,7 @@ def _write_run_artifacts(
     data_info: dict[str, Any],
     device: torch.device,
     use_amp: bool,
+    training_extra: dict[str, Any] | None = None,
 ) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     model_id, model_revision = _model_identity(model, app_config)
@@ -306,6 +314,7 @@ def _write_run_artifacts(
             "min_delta": cfg.min_delta,
             "grad_clip": cfg.grad_clip,
             "use_amp": use_amp,
+            **(training_extra or {}),
         },
         metrics=metrics_payload,
         weights_path=checkpoint_dir,

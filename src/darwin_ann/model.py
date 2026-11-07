@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -289,6 +290,8 @@ def finetune_c0(
     app_config: AppConfig | None = None,
     test_loader: DataLoader | None = None,
     data_info: dict[str, Any] | None = None,
+    checkpoint_hook: Callable[[Path], None] | None = None,
+    training_extra: dict[str, Any] | None = None,
 ) -> Path:
     """Compatibility wrapper around :func:`darwin_ann.training.finetune_c0`."""
 
@@ -302,4 +305,6 @@ def finetune_c0(
         app_config=app_config,
         test_loader=test_loader,
         data_info=data_info,
+        checkpoint_hook=checkpoint_hook,
+        training_extra=training_extra,
     )

@@ -146,6 +146,7 @@ def test_synaptic_diversity_only_touches_surviving_synapses() -> None:
     pruning = pruned.masks["encoder"]
     assert not bool((effective & ~pruning).any())
     assert int((~effective).sum()) >= int((~pruning).sum())
+    assert torch.equal(result.model.encoder.mask, effective)
     assert torch.count_nonzero(result.model.encoder.weight[~effective]) == 0
     assert torch.equal(result.model.encoder.bias, before["encoder.bias"])
     assert torch.equal(result.model.classifier.weight, before["classifier.weight"])

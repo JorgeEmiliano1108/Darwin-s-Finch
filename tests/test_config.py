@@ -98,6 +98,7 @@ def test_c1_mock_config_targets_c0_and_writes_c1_weights() -> None:
     assert app.training.weights_dir == Path("models/c1")
     assert app.plasticity is not None
     assert app.plasticity.source_exp_id == "EXP-MOCK-001"
+    assert app.plasticity.source_weights_dir == Path("models/c0")
     assert app.plasticity.recovery_epochs == 1
 
 
@@ -106,6 +107,7 @@ def test_c1_pruning_config_declares_its_c0_source() -> None:
 
     assert app.plasticity is not None
     assert app.plasticity.source_exp_id == "EXP-C0-DNABERT2"
+    assert app.plasticity.source_weights_dir == Path("models/c0")
     assert app.training.weights_dir == Path("models/c1")
 
 

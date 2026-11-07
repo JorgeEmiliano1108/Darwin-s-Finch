@@ -190,8 +190,10 @@ class PlasticityConfig:
     mask_ratio: float = 0.1
     recovery_epochs: int = 1
     source_exp_id: str | None = None
+    source_weights_dir: Path = Path("models/c0")
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "source_weights_dir", Path(self.source_weights_dir))
         if self.source_exp_id is not None:
             object.__setattr__(self, "source_exp_id", validate_exp_id(self.source_exp_id))
         if not 0.0 <= self.sparsity <= 0.9:

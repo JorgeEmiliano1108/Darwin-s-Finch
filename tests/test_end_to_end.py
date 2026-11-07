@@ -13,6 +13,7 @@ import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT_ROOT / "configs" / "c0_mock.yaml"
+C1_CONFIG = PROJECT_ROOT / "configs" / "c1_mock.yaml"
 ATTACK_CONFIG = PROJECT_ROOT / "configs" / "attacks" / "fgsm.yaml"
 
 
@@ -80,6 +81,28 @@ def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
     assert 0.0 <= metrics["auc"] <= 1.0
     sha = run_manifest["environment"]["git_sha"]
     assert sha == "unknown" or len(sha) == 40
+
+    c1 = _run("03_build_c1.py", tmp_path, C1_CONFIG)
+    assert c1.returncode == 0, c1.stderr
+    c1_payload = json.loads(c1.stdout)
+    c1_run = tmp_path / "results" / "runs" / "EXP-C1-MOCK"
+    c1_weights = tmp_path / "models" / "c1" / "EXP-C1-MOCK"
+    assert c1_payload["weights_dir"] == str(Path("models") / "c1" / "EXP-C1-MOCK")
+    for name in ("run_manifest.json", "metrics.json", "resolved_config.yaml"):
+        assert (c1_run / name).exists()
+    for name in ("pytorch_model.bin", "config.json", "pruning_masks.pt", "diversity_masks.pt"):
+        assert (c1_weights / name).exists()
+
+    c1_manifest = json.loads((c1_run / "run_manifest.json").read_text(encoding="utf-8"))
+    c1_plasticity = json.loads((c1_weights / "plasticity.json").read_text(encoding="utf-8"))
+    assert c1_manifest["exp_id"] == "EXP-C1-MOCK"
+    assert c1_manifest["training"]["source_exp_id"] == "EXP-MOCK-001"
+    assert c1_manifest["training"]["recovery_epochs"] == 1
+    assert (c1_run / "training_history.json").exists()
+    assert c1_plasticity["source_exp_id"] == "EXP-MOCK-001"
+    assert c1_plasticity["source_weights_sha256"] == run_manifest["weights"]["sha256"]
+    assert c1_plasticity["pruning_masks_sha256"] == _sha256(c1_weights / "pruning_masks.pt")
+    assert 0.0 <= c1_payload["metrics"]["auc"] <= 1.0
 
     attack = _run("04_run_attacks.py", tmp_path, ATTACK_CONFIG)
     assert attack.returncode == 0, attack.stderr

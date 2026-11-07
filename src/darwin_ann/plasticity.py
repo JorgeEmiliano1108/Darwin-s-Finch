@@ -196,6 +196,9 @@ def apply_synaptic_diversity(
         effective = pruning_mask & keep
         new_weight = (module.weight.detach() + noise * noise_std) * effective
         module.weight.data.copy_(new_weight)
+        # Diversity is part of the surviving structure: recovery must not
+        # resurrect dropped synapses, so the forward mask becomes effective.
+        module.mask.copy_(effective)
         masks[name] = effective.detach().cpu()
 
     return DiversityResult(
