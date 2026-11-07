@@ -189,8 +189,11 @@ class PlasticityConfig:
     noise_std: float = 0.01
     mask_ratio: float = 0.1
     recovery_epochs: int = 1
+    source_exp_id: str | None = None
 
     def __post_init__(self) -> None:
+        if self.source_exp_id is not None:
+            object.__setattr__(self, "source_exp_id", validate_exp_id(self.source_exp_id))
         if not 0.0 <= self.sparsity <= 0.9:
             raise ValueError("sparsity debe estar en [0, 0.9]")
         if not self.schedule:

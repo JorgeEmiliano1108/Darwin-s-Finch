@@ -9,3 +9,7 @@ plasticity:
   noise_std: 0.01
   mask_ratio: 0.1
   recovery_epochs: 1
+  source_exp_id: EXP-C0-DNABERT2
+
+training:
+  weights_dir: models/c1

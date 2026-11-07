@@ -1,0 +1,15 @@
+defaults:
+  - c0_mock
+
+exp_id: EXP-C1-MOCK
+
+plasticity:
+  sparsity: 0.30
+  schedule: magnitude
+  noise_std: 0.01
+  mask_ratio: 0.1
+  recovery_epochs: 1
+  source_exp_id: EXP-MOCK-001
+
+training:
+  weights_dir: models/c1

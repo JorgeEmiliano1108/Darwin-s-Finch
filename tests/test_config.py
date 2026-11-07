@@ -22,6 +22,7 @@ def _write(path: Path, content: str) -> Path:
     [
         "c0_mock.yaml",
         "c0_dnabert2.yaml",
+        "c1_mock.yaml",
         "c1_pruning.yaml",
         "attacks/fgsm.yaml",
         "attacks/pgd.yaml",
@@ -88,6 +89,26 @@ def test_mock_config_overrides_data_and_exp_id() -> None:
     assert app.exp_id == "EXP-MOCK-001"
 
 
+def test_c1_mock_config_targets_c0_and_writes_c1_weights() -> None:
+    app = load_config(CONFIGS / "c1_mock.yaml")
+
+    assert app.model.use_mock is True
+    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
+    assert app.exp_id == "EXP-C1-MOCK"
+    assert app.training.weights_dir == Path("models/c1")
+    assert app.plasticity is not None
+    assert app.plasticity.source_exp_id == "EXP-MOCK-001"
+    assert app.plasticity.recovery_epochs == 1
+
+
+def test_c1_pruning_config_declares_its_c0_source() -> None:
+    app = load_config(CONFIGS / "c1_pruning.yaml")
+
+    assert app.plasticity is not None
+    assert app.plasticity.source_exp_id == "EXP-C0-DNABERT2"
+    assert app.training.weights_dir == Path("models/c1")
+
+
 def test_production_config_pins_revision_and_uses_data_batch_size() -> None:
     app = load_config(CONFIGS / "c0_dnabert2.yaml")
 
@@ -152,6 +173,16 @@ def test_training_batch_size_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match=r"data\.batch_size"):
+        load_config(path)
+
+
+def test_invalid_source_exp_id_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "c.yaml",
+        "seed: 1\ndata: {}\nmodel: {}\ntraining: {}\nplasticity: {source_exp_id: '../evil'}\n",
+    )
+
+    with pytest.raises(ValueError, match="exp_id"):
         load_config(path)
 
 
