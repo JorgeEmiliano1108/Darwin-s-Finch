@@ -5,11 +5,9 @@
 >
 > Última actualización: 2026-11-07.
 >
-> **Aviso:** las Fases 0 (higiene, Git, documentación y gates), 1 (C0: Data +
-> Model + configuración + runs), 2 (Attack: FGSM/PGD nativo + caché), 3
-> (Plasticity: C1 con máscaras y diversidad) y 4 (Metrics nativas + tracking)
-> están cerradas. El pipeline mock corre de extremo a extremo con los scripts
-> 01→06 y está cubierto por `tests/test_end_to_end.py`.
+> **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
+> extremo con los scripts 01→06, la suite rápida es determinista y sin red, y
+> el modelo real DNABERT-2 se cubre con una lane `slow` manual.
 
 ## Fases
 
@@ -20,7 +18,7 @@
 | 2 | Attack (FGSM/PGD) | **Completada** | Ataques cacheados por procedencia sobre C0 |
 | 3 | Plasticity (C1) | **Completada** | C1 con máscaras persistentes, diversidad y evaluación sobre ataques C0 |
 | 4 | Metrics + tracking | **Completada** | ASR/Delta AUC nativos y tabla autogenerada con `--check` |
-| 5 | Integración y CI | Pendiente | Pipeline completo + CI + lock con hashes + smoke real |
+| 5 | Integración y CI | **Completada** | Lock con hashes, CI rápido y smoke real `slow` |
 
 ## Módulos
 
@@ -53,7 +51,7 @@
 | D3 | `prepare_splits()` escribe; `build_dataloaders()` es puro | ADR-0008 |
 | D4 | `results/runs/{exp_id}` para manifiestos; `models/` solo para pesos | ADR-0009 |
 | D5 | Tokenizer inyectado en `build_dataloaders`; el espacio ACGT se encapsula en `tokenization.py` | ADR-0010 |
-| D6 | Lock: se mantiene `requirements.lock`; migración a `uv.lock` en Fase 5 | Pendiente |
+| D6 | Lock: `uv.lock` es la resolución autoritativa; `requirements.lock` es un export con hashes | ADR-0013 |
 | D7 | `skills-main/` fuera del repo (ignorado en `.gitignore`) | `.gitignore` |
 | D8 | FGSM/PGD nativos sobre `TokenSpace`; no se usa GenoArmory para PGD | ADR-0010 |
 | D9 | C1 carga C0, poda capas 1–11, persiste máscaras y distribución determinista | ADR-0001/0003/0004 |
@@ -131,36 +129,56 @@
 - `scripts/06` solo toca el bloque entre marcadores y `--check` falla si la
   tabla está desactualizada.
 
+## Contratos verificados en Fase 5
+
+- `pyproject.toml` declara las dependencias directas con versión exacta;
+  `uv.lock` resuelve transitivas y `requirements.lock` se exporta con hashes.
+- `tests/test_packaging.py` falla si el lock pierde hashes o vuelve una
+  dependencia muerta.
+- CI ejecuta `ruff check`, `ruff format --check` y `pytest -m "not slow"` con
+  `uv sync --frozen`.
+- El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
+  FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
+  rápida.
+- `pytest` por defecto excluye `slow`; `pytest -m slow` lo activa.
+
 ## Deuda pendiente (heredada del análisis)
 
 | ID | Tema | Fase |
 |---|---|---|
 | DT-16 | `model.py` concentraba entrenamiento y evaluación | Resuelto en Fase 3.0 (`training.py`, `device.py`) |
-| DT-18 | `requirements.lock` no es un lock con transitivas/hashes | 5 |
-| DT-19 | Faltan tests `@slow` con DNABERT-2 real | 5 |
+| DT-18 | `requirements.lock` no es un lock con transitivas/hashes | Resuelto en Fase 5 (`uv.lock` + export con hashes) |
+| DT-19 | Faltan tests `@slow` con DNABERT-2 real | Resuelto en Fase 5 (`tests/test_slow_dnabert2.py`) |
 | DT-21 | Interfaz de Attack infraespecificada (tokenizer, cache key) | Resuelto en ADR-0010 |
 | DT-22 | ADRs de pruning, diversidad y recovery | Resuelto en ADR-0001/0003/0004 |
 | DT-23 | Convención de idioma: código/ADR en inglés, docs de usuario en español | Resuelto en `CONTEXT.md` |
-| DT-24 | `mlflow` está en el lock pero no se usa | 5 (quitar o mirror opcional) |
-| DT-25 | CI no existe; el lock no se valida en cada push | 5 |
+| DT-24 | `mlflow` está en el lock pero no se usa | Resuelto en Fase 5 (dependencia eliminada) |
+| DT-25 | CI no existe; el lock no se valida en cada push | Resuelto en Fase 5 (`.github/workflows/ci.yml`) |
 
 ## Verificación
 
 ```bash
-python -m pytest -q
-python -m ruff check .
-python -m ruff format --check .
-python scripts/01_prepare_data.py --config configs/c0_mock.yaml
-python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
-python scripts/03_build_c1.py --config configs/c1_mock.yaml
-python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
-python scripts/05_compute_metrics.py \
+uv sync --frozen --all-groups
+uv run pytest -m "not slow"
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -m slow        # lane manual: DNABERT-2 real
+```
+
+Pipeline mock de extremo a extremo (sin red):
+
+```bash
+uv run python scripts/01_prepare_data.py --config configs/c0_mock.yaml
+uv run python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
+uv run python scripts/03_build_c1.py --config configs/c1_mock.yaml
+uv run python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
+uv run python scripts/05_compute_metrics.py \
   --run results/runs/EXP-MOCK-001/run_manifest.json \
   --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
-python scripts/05_compute_metrics.py \
+uv run python scripts/05_compute_metrics.py \
   --run results/runs/EXP-C1-MOCK/run_manifest.json \
   --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
-python scripts/06_update_tracking.py --check
+uv run python scripts/06_update_tracking.py --check
 ```
 
 `tests/test_end_to_end.py` ejecuta los scripts en un directorio temporal y
