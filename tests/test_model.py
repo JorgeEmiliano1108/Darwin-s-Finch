@@ -11,7 +11,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from darwin_ann.config import ModelConfig, TrainConfig
-from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0
+from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0, predict_logits
 from tests.support import make_loaders
 
 
@@ -50,6 +50,19 @@ def test_build_c0_returns_two_label_classifier() -> None:
     outputs = model(input_ids=input_ids, attention_mask=attention_mask)
 
     assert outputs.logits.shape == (2, 2)
+
+
+def test_predict_logits_returns_cpu_logits_without_changing_mode() -> None:
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    model.train()
+    input_ids = torch.randint(1, 5, (3, 16))
+    attention_mask = torch.ones_like(input_ids)
+
+    logits = predict_logits(model, input_ids, attention_mask)
+
+    assert logits.shape == (3, 2)
+    assert logits.device.type == "cpu"
+    assert model.training is True
 
 
 def test_evaluate_returns_metrics(tmp_path: Path) -> None:

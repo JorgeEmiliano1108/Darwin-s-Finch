@@ -28,6 +28,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from darwin_ann.artifacts import sha256_file, sha256_json, write_once, write_once_json
+from darwin_ann.device import resolve_device
 from darwin_ann.tokenization import TokenSpace
 
 CACHE_SCHEMA_VERSION = 1
@@ -315,7 +316,7 @@ def _compute(
     seed: int,
 ) -> dict[str, Any]:
     model = context.model
-    device = _resolve_device(context.device)
+    device = resolve_device(context.device)
     model.to(device)
     was_training = model.training
     model.eval()
@@ -569,15 +570,6 @@ def _embedding_layer(model: nn.Module) -> nn.Embedding:
             return module
 
     return max(candidates, key=lambda item: item[1].num_embeddings)[1]
-
-
-def _resolve_device(device: str) -> torch.device:
-    if device == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    resolved = torch.device(device)
-    if resolved.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("device='cuda' pero CUDA no está disponible")
-    return resolved
 
 
 def _cache_paths(context: AttackContext, cache_key: str) -> tuple[Path, Path]:
