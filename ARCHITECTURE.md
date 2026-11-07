@@ -320,25 +320,30 @@ def apply_synaptic_diversity(
 
 ### 2.5 `Metrics`
 
-**Responsabilidad:** calcular y agregar métricas de robustez. Este módulo es un **adaptador** de GenoArmory: delega en sus rutinas de evaluación y artefactos todo lo que el framework ya implementa, y solo añade las métricas no cubiertas (`ASR` normalizado y `Delta AUC`). No duplica lógica de ataque ni de carga de resultados.
+**Responsabilidad:** calcular métricas de robustez de forma nativa y pura. No
+delega en GenoArmory: el código vendorizado no expone rutinas de ASR/AUC
+utilizables (ADR-0012). No duplica lógica de ataque ni de carga de resultados.
 
 ```python
-def compute_clean_auc(
-    model: nn.Module,
-    loader: DataLoader,
-) -> float: ...
+def compute_clean_auc(clean_logits: torch.Tensor, labels: torch.Tensor) -> float: ...
 
 def compute_attack_metrics(
     clean_logits: torch.Tensor,
     adv_logits: torch.Tensor,
     labels: torch.Tensor,
+) -> AttackMetrics: ...
+
+def compute_trivial_baseline(
+    labels: torch.Tensor,
+    *,
+    seed: int,
 ) -> dict: ...
 ```
 
 **Contrato de `compute_clean_auc`**
 
-- `roc_auc_score(labels, softmax(logits)[:, 1])` sobre el split `test` limpio.
-- `model.eval()` y `torch.no_grad()`; no modifica el estado del modelo.
+- `roc_auc_score(labels, softmax(clean_logits)[:, 1])`.
+- Entrada pura: no carga modelos ni toca `DataLoader`.
 
 **Contrato de `compute_attack_metrics`**
 
@@ -346,23 +351,30 @@ def compute_attack_metrics(
 - `ASR = |{i: clean_preds[i] == labels[i] and adv_preds[i] != labels[i]}| / |{i: clean_preds[i] == labels[i]}|`. El denominador se restringe a los aciertos limpios.
 - `Adv AUC = roc_auc_score(labels, softmax(adv_logits)[:, 1])`.
 - `Delta AUC = Clean AUC - Adv AUC`.
-- Devuelve `{"clean_auc": float, "adv_auc": float, "asr": float, "delta_auc": float, "n_clean_correct": int, "n_total": int}`.
-- Si no hay aciertos limpios, `ASR = 0.0` y se emite un warning; el run se marca inválido.
+- Devuelve `AttackMetrics` con `clean_auc`, `adv_auc`, `asr`, `delta_auc`,
+  `n_clean_correct` y `n_total`.
+- Si no hay aciertos limpios, `n_clean_correct=0` y la fila de ataque se marca
+  inválida; nunca se inventa un denominador alternativo.
 
 **Sanity check trivial**
 
-```python
-def compute_trivial_baseline(
-    labels: torch.Tensor,
-    seed: int,
-) -> dict: ...
-```
-
-- `majority_auc = 0.5` por construcción: un predictor constante produce scores empatados y ROC-AUC 0.5.
+- `majority_auc = 0.5` por construcción: un predictor constante produce scores
+  empatados y ROC-AUC 0.5.
 - `random_auc`: ROC-AUC de un scorer aleatorio sembrado con `seed`.
 - `majority_acc`: frecuencia de la clase mayoritaria.
 - Devuelve `{"majority_auc": 0.5, "random_auc": float, "majority_acc": float, "n_total": int}`.
-- No sustituye a `compute_clean_auc`; solo valida que C0 aprende por encima del azar.
+- Se registra como diagnóstico (`sanity_passed`); `valid` describe integridad de
+  procedencia (hashes, estado del run, generador), no calidad del modelo.
+
+**Informe y tracking**
+
+- `scripts/05_compute_metrics.py` lee el run manifest y el manifiesto de ataques
+  de C0, valida pesos y generador, y escribe `results/metrics/{exp_id}.json`
+  write-once. Un fallo de procedencia escribe `valid=false`, `Pendiente` y no
+  publica ASR ni Delta AUC.
+- `scripts/06_update_tracking.py` regenera solo el bloque entre
+  `<!-- TRACKING:START -->` y `<!-- TRACKING:END -->`; `--check` falla si está
+  desactualizado.
 
 ---
 

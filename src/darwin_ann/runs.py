@@ -108,7 +108,10 @@ def collect_environment() -> dict[str, Any]:
         "git_sha": git_sha(),
         "git_dirty": git_dirty(),
         "requirements_lock_sha256": sha256_file(lock) if lock is not None else None,
-        "genoarmory_source": "vendored:efa462d93fda6cd8b473dd830ac50d969831662d",
+        "genoarmory_source": (
+            "vendored:efa462d93fda6cd8b473dd830ac50d969831662d; "
+            "not used by native attacks or metrics"
+        ),
     }
 
 

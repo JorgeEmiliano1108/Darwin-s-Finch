@@ -3,12 +3,13 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-11-03.
+> Última actualización: 2026-11-07.
 >
 > **Aviso:** las Fases 0 (higiene, Git, documentación y gates), 1 (C0: Data +
-> Model + configuración + runs) y 2 (Attack: FGSM/PGD nativo + caché) están
-> cerradas. El pipeline mock corre de extremo a extremo, incluidos los ataques,
-> y está cubierto por `tests/test_end_to_end.py`.
+> Model + configuración + runs), 2 (Attack: FGSM/PGD nativo + caché), 3
+> (Plasticity: C1 con máscaras y diversidad) y 4 (Metrics nativas + tracking)
+> están cerradas. El pipeline mock corre de extremo a extremo con los scripts
+> 01→06 y está cubierto por `tests/test_end_to_end.py`.
 
 ## Fases
 
@@ -17,25 +18,31 @@
 | 0 | Higiene, Git, docs, gates | **Completada** | Historial de commits, ruff limpio, pytest verde, estado honesto |
 | 1 | C0: Data + Model + config + runs | **Completada** | `c0_mock` corre de extremo a extremo y produce manifiesto verificable |
 | 2 | Attack (FGSM/PGD) | **Completada** | Ataques cacheados por procedencia sobre C0 |
-| 3 | Plasticity (C1) | Pendiente | C1 con máscaras persistentes y diversidad sináptica |
-| 4 | Metrics + tracking | Pendiente | ASR/Delta AUC y tabla autogenerada |
-| 5 | Integración y CI | Pendiente | Pipeline completo + CI + smoke real |
+| 3 | Plasticity (C1) | **Completada** | C1 con máscaras persistentes, diversidad y evaluación sobre ataques C0 |
+| 4 | Metrics + tracking | **Completada** | ASR/Delta AUC nativos y tabla autogenerada con `--check` |
+| 5 | Integración y CI | Pendiente | Pipeline completo + CI + lock con hashes + smoke real |
 
 ## Módulos
 
 | Módulo | Fichero | Estado |
 |---|---|---|
-| Configuración | `src/darwin_ann/config.py` | Implementado: `AppConfig`, `load_config`, herencia `defaults:` |
+| Configuración | `src/darwin_ann/config.py` | Implementado: `AppConfig`, `load_config`, herencia `defaults:`, `PlasticityConfig` |
 | Reproducibilidad | `src/darwin_ann/reproducibility.py` | Implementado: `set_global_seed`, `seeded_generator`, `seed_worker` |
 | Artefactos | `src/darwin_ann/artifacts.py` | Implementado: `write_once` atómico + hashes |
 | Runs | `src/darwin_ann/runs.py` | Implementado: `RunManifest` en `results/runs/{exp_id}` |
 | Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real + adaptador mock |
 | `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `prepare_splits`, `load_splits`, `build_dataloaders` |
-| `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `evaluate`, `finetune_c0` |
-| `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, `AttackResult`, FGSM, PGD nativo y caché content-addressed |
-| `Plasticity` | — | **No existe** |
-| `Metrics` | — | **No existe** (solo un `metrics.json` mínimo en Fase 1) |
-| Orquestación | `scripts/01`, `scripts/02`, `scripts/04` | Implementado para C0 y ataques |
+| `Device` | `src/darwin_ann/device.py` | Implementado: resolución de dispositivo y movimiento de batches |
+| `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `load_c0`, `evaluate`, `predict_logits`; `finetune_c0` delega |
+| `Training` | `src/darwin_ann/training.py` | Implementado: bucle de entrenamiento, checkpoint y artefactos del run |
+| `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, FGSM, PGD, caché y manifiesto de ataques |
+| `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad y máscaras |
+| `C1` | `src/darwin_ann/c1.py` | Implementado: `build_c1_experiment`, `load_c1`, sidecars de procedencia |
+| `Adversarial eval` | `src/darwin_ann/adversarial_eval.py` | Implementado: C1 evalúa los artefactos C0 sin reatacar |
+| `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, ASR, Delta AUC y baseline trivial |
+| `Metrics report` | `src/darwin_ann/metrics_report.py` | Implementado: validación de hashes/generador y registros `results/metrics` |
+| `Tracking` | `src/darwin_ann/tracking.py` | Implementado: tabla entre marcadores y `--check` |
+| Orquestación | `scripts/01`–`scripts/06` | Implementado para C0, C1, ataques, métricas y tracking |
 
 ## Decisiones tomadas (2026-11-01)
 
@@ -49,6 +56,9 @@
 | D6 | Lock: se mantiene `requirements.lock`; migración a `uv.lock` en Fase 5 | Pendiente |
 | D7 | `skills-main/` fuera del repo (ignorado en `.gitignore`) | `.gitignore` |
 | D8 | FGSM/PGD nativos sobre `TokenSpace`; no se usa GenoArmory para PGD | ADR-0010 |
+| D9 | C1 carga C0, poda capas 1–11, persiste máscaras y distribución determinista | ADR-0001/0003/0004 |
+| D10 | La caché adversarial pertenece al generador C0; C1 consume `adv_input_ids` | ADR-0011 |
+| D11 | Métricas nativas puras; JSON es la fuente de verdad; MLflow fuera del camino crítico | ADR-0012 |
 
 ## Contratos verificados en Fase 1
 
@@ -88,17 +98,51 @@
   iteraciones y semilla; `exp_id` queda fuera para permitir reutilización.
 - Los payloads cacheados excluyen `runtime_s`, de modo que reejecutar una clave
   existente no provoca colisión.
+- `scripts/04` escribe `results/adversarial/attack_runs/{exp_id}.json` con el
+  generador y la matriz de ataques; C1 se evalúa sobre esos mismos ejemplos.
+
+## Contratos verificados en Fase 3
+
+- La poda es global por magnitud y ceroa exactamente `floor(sparsity * N)`
+  pesos elegibles; las máscaras son booleanas y persistentes.
+- Solo se podan las capas 1–11 del encoder; embeddings, LayerNorm, bias y
+  cabeza quedan intactos. C0 nunca se muta.
+- `MaskedLinear` aplica `weight * mask` en el forward; recovery no puede
+  despodar.
+- La diversidad usa un `torch.Generator` local sembrado: mismo seed, mismas
+  máscaras y pesos; la máscara efectiva es `pruning ∩ diversity`.
+- `models/c1/{exp_id}` contiene pesos, `pruning_masks.pt`,
+  `diversity_masks.pt` y `plasticity.json`; `load_c1` reconstruye las máscaras
+  antes de cargar el state dict.
+- El manifiesto del run incluye `source_exp_id`, `recovery_epochs` y el hash
+  del directorio de pesos.
+
+## Contratos verificados en Fase 4
+
+- `compute_attack_metrics` restringe ASR a los aciertos limpios y publica
+  `n_clean_correct`, `n_total`, `Adv AUC` y `Delta AUC`.
+- El baseline trivial es determinista por seed y se registra como diagnóstico
+  (`sanity_passed`).
+- Un fallo de procedencia (pesos cambiados, generador o split distinto, run no
+  exitoso) produce `valid=false`, `Pendiente`, ASR/Delta `null` y ningún JSON
+  parcial.
+- C0 y C1 escriben registros en `results/metrics/{exp_id}.json`; los IDs de
+  ataque incluyen el experimento del modelo para no colisionar.
+- `scripts/06` solo toca el bloque entre marcadores y `--check` falla si la
+  tabla está desactualizada.
 
 ## Deuda pendiente (heredada del análisis)
 
 | ID | Tema | Fase |
 |---|---|---|
-| DT-16 | `model.py` sigue concentrando entrenamiento y evaluación; extraer más si crece | 2 |
+| DT-16 | `model.py` concentraba entrenamiento y evaluación | Resuelto en Fase 3.0 (`training.py`, `device.py`) |
 | DT-18 | `requirements.lock` no es un lock con transitivas/hashes | 5 |
 | DT-19 | Faltan tests `@slow` con DNABERT-2 real | 5 |
 | DT-21 | Interfaz de Attack infraespecificada (tokenizer, cache key) | Resuelto en ADR-0010 |
-| DT-22 | ADRs 0001–0004 (pruning, epsilon, diversidad) aún no escritos | 3 |
+| DT-22 | ADRs de pruning, diversidad y recovery | Resuelto en ADR-0001/0003/0004 |
 | DT-23 | Convención de idioma: código/ADR en inglés, docs de usuario en español | Resuelto en `CONTEXT.md` |
+| DT-24 | `mlflow` está en el lock pero no se usa | 5 (quitar o mirror opcional) |
+| DT-25 | CI no existe; el lock no se valida en cada push | 5 |
 
 ## Verificación
 
@@ -108,8 +152,15 @@ python -m ruff check .
 python -m ruff format --check .
 python scripts/01_prepare_data.py --config configs/c0_mock.yaml
 python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
+python scripts/03_build_c1.py --config configs/c1_mock.yaml
 python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
-python scripts/04_run_attacks.py --config configs/attacks/pgd.yaml
+python scripts/05_compute_metrics.py \
+  --run results/runs/EXP-MOCK-001/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+python scripts/05_compute_metrics.py \
+  --run results/runs/EXP-C1-MOCK/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+python scripts/06_update_tracking.py --check
 ```
 
 `tests/test_end_to_end.py` ejecuta los scripts en un directorio temporal y

@@ -1,0 +1,197 @@
+"""Contract tests for metrics reporting and tracking (ADR-0012)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+import torch
+
+from darwin_ann.artifacts import write_once_json
+from darwin_ann.attack import AttackContext, run_attack, write_attack_run_manifest
+from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
+from darwin_ann.metrics_report import (
+    build_metrics_records,
+    metric_id,
+    write_metrics_records,
+)
+from darwin_ann.model import build_c0
+from darwin_ann.plasticity import build_c1, save_masks
+from darwin_ann.runs import build_run_manifest, sha256_path, write_run_manifest
+from darwin_ann.tokenization import CharTokenizer, token_space_for
+from darwin_ann.training import save_checkpoint
+
+SEQUENCES = (
+    "ACGTACGTACGTACGTACGTACGT",
+    "ACGT-ACGTACGTACGTACGTACGA",
+)
+
+
+def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
+    encodings = tokenizer(list(SEQUENCES), max_length=max_length, padding="max_length")
+    return [
+        {
+            "input_ids": encodings["input_ids"],
+            "attention_mask": encodings["attention_mask"],
+            "labels": torch.tensor([0, 1], dtype=torch.long),
+        }
+    ]
+
+
+def _train_config(tmp_path: Path, weights_dir: Path, exp_id: str) -> TrainConfig:
+    return TrainConfig(
+        results_dir=tmp_path / "results" / "runs",
+        weights_dir=weights_dir,
+        exp_id=exp_id,
+        use_amp=False,
+    )
+
+
+def _c0_fixture(tmp_path: Path):
+    tokenizer = CharTokenizer()
+    torch.manual_seed(0)
+    model = build_c0(ModelConfig(use_mock=True))
+    weights_path = tmp_path / "models" / "c0" / "EXP-C0"
+    save_checkpoint(model, weights_path, _train_config(tmp_path, weights_path.parent, "EXP-C0"))
+
+    model_hash = sha256_path(weights_path)
+    manifest = build_run_manifest(
+        exp_id="EXP-C0",
+        model_id="mock-dnabert",
+        seed=42,
+        config={"model": asdict(ModelConfig(use_mock=True)), "training": {"device": "cpu"}},
+        weights_path=weights_path,
+    )
+    run_path = tmp_path / "results" / "runs" / "EXP-C0"
+    run_path.mkdir(parents=True, exist_ok=True)
+    manifest_path = write_run_manifest(run_path, manifest)
+
+    results_dir = tmp_path / "results" / "adversarial"
+    context = AttackContext(
+        model=model,
+        token_space=token_space_for(tokenizer),
+        model_hash=model_hash,
+        split_hash="split-hash",
+        max_length=30,
+        exp_id="EXP-C0-FGSM",
+        source_exp_id="EXP-C0",
+        results_dir=results_dir,
+    )
+    attack = run_attack(
+        _loader(tokenizer),
+        context,
+        attack="fgsm",
+        epsilon=0.10,
+        iterations=1,
+        seed=7,
+    )
+    attack_manifest = write_attack_run_manifest(
+        results_dir,
+        exp_id="EXP-C0-FGSM",
+        source_exp_id="EXP-C0",
+        model_hash=model_hash,
+        split_hash="split-hash",
+        runs=[attack.summary()],
+    )
+    return manifest_path, attack_manifest, weights_path, model, model_hash
+
+
+def _c1_run(tmp_path: Path, model, c0_hash: str):
+    plasticity = PlasticityConfig(
+        sparsity=0.25,
+        noise_std=0.02,
+        mask_ratio=0.2,
+        source_exp_id="EXP-C0",
+    )
+    c1 = build_c1(model, plasticity, seed=42)
+    weights_path = tmp_path / "models" / "c1" / "EXP-C1"
+    save_checkpoint(c1.model, weights_path, _train_config(tmp_path, weights_path.parent, "EXP-C1"))
+    save_masks(weights_path / "pruning_masks.pt", c1.pruning_masks)
+    save_masks(weights_path / "diversity_masks.pt", c1.diversity_masks)
+    write_once_json(
+        weights_path / "plasticity.json",
+        {"schema_version": 1, "source_exp_id": "EXP-C0", "source_weights_sha256": c0_hash},
+    )
+
+    manifest = build_run_manifest(
+        exp_id="EXP-C1",
+        model_id="mock-dnabert",
+        seed=42,
+        config={
+            "model": asdict(ModelConfig(use_mock=True)),
+            "training": {"device": "cpu", "source_exp_id": "EXP-C0"},
+            "plasticity": asdict(plasticity),
+        },
+        training={"source_exp_id": "EXP-C0"},
+        weights_path=weights_path,
+    )
+    run_path = tmp_path / "results" / "runs" / "EXP-C1"
+    run_path.mkdir(parents=True, exist_ok=True)
+    return write_run_manifest(run_path, manifest)
+
+
+def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert [record["attack"] for record in records] == ["None", "FGSM"]
+    assert all(record["valid"] is True for record in records)
+    assert all(record["status"] == "Completado" for record in records)
+    assert records[0]["exp_id"] == "EXP-C0"
+    assert records[1]["exp_id"] == metric_id("EXP-C0", "fgsm", 0.10, 1)
+    assert records[1]["asr"] is not None
+    assert records[1]["delta_auc"] == pytest.approx(records[1]["clean_auc"] - records[1]["adv_auc"])
+    assert records[0]["baseline"]["majority_auc"] == 0.5
+
+
+def test_metrics_files_are_write_once_and_idempotent(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    records = build_metrics_records(manifest_path, attack_path)
+
+    first = write_metrics_records(records, tmp_path / "metrics")
+    second = write_metrics_records(records, tmp_path / "metrics")
+
+    assert first == second
+    payload = json.loads(first[0].read_text(encoding="utf-8"))
+    assert payload["exp_id"] == "EXP-C0"
+    assert payload["schema_version"] == 1
+
+
+def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
+    manifest_path, attack_path, weights_path, _, _ = _c0_fixture(tmp_path)
+    (weights_path / "stale.txt").write_text("changed", encoding="utf-8")
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert all(record["status"] == "Pendiente" for record in records)
+    assert all(record["asr"] is None for record in records)
+    assert all(record["delta_auc"] is None for record in records)
+    assert "weights_changed" in records[0]["reason"]
+
+
+def test_attack_generator_mismatch_does_not_publish_metrics(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    payload = json.loads(attack_path.read_text(encoding="utf-8"))
+    payload["model_hash"] = "a" * 64
+    attack_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "attack_generator_mismatch" in records[0]["reason"]
+
+
+def test_c1_metrics_use_the_c0_attack_generator(tmp_path: Path) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+
+    records = build_metrics_records(c1_manifest, attack_path)
+
+    assert records[0]["model"] == "C1"
+    assert records[1]["attack"] == "FGSM"
+    assert records[1]["generator_model_hash"] == c0_hash
+    assert records[1]["asr"] is not None

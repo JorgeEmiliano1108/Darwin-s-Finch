@@ -22,8 +22,16 @@ def _run(
     cwd: Path,
     config: Path = CONFIG,
 ) -> subprocess.CompletedProcess[str]:
+    return _run_tool(script, cwd, ["--config", str(config)])
+
+
+def _run_tool(
+    script: str,
+    cwd: Path,
+    args: list[str],
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(PROJECT_ROOT / "scripts" / script), "--config", str(config)],
+        [sys.executable, str(PROJECT_ROOT / "scripts" / script), *args],
         cwd=cwd,
         check=False,
         capture_output=True,
@@ -143,3 +151,62 @@ def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
     assert manifest_payload["source_exp_id"] == "EXP-MOCK-001"
     assert manifest_payload["model_hash"] == run_manifest["weights"]["sha256"]
     assert {run["cache_key"] for run in manifest_payload["runs"]} == set(cache_keys)
+
+    metrics = _run_tool(
+        "05_compute_metrics.py",
+        tmp_path,
+        [
+            "--run",
+            "results/runs/EXP-MOCK-001/run_manifest.json",
+            "--attacks",
+            "results/adversarial/attack_runs/EXP-MOCK-FGSM.json",
+        ],
+    )
+    assert metrics.returncode == 0, metrics.stderr
+    metrics_payload = json.loads(metrics.stdout)
+    assert len(metrics_payload["records"]) == 4
+    assert all(record["valid"] is True for record in metrics_payload["records"])
+    assert all(record["status"] == "Completado" for record in metrics_payload["records"])
+    assert all(record["model"] == "C0" for record in metrics_payload["records"])
+    for path in metrics_payload["files"]:
+        assert (tmp_path / path).exists()
+
+    c1_metrics = _run_tool(
+        "05_compute_metrics.py",
+        tmp_path,
+        [
+            "--run",
+            "results/runs/EXP-C1-MOCK/run_manifest.json",
+            "--attacks",
+            "results/adversarial/attack_runs/EXP-MOCK-FGSM.json",
+        ],
+    )
+    assert c1_metrics.returncode == 0, c1_metrics.stderr
+    c1_records = json.loads(c1_metrics.stdout)["records"]
+    assert all(record["model"] == "C1" for record in c1_records)
+    assert all(
+        record["generator_model_hash"] == run_manifest["weights"]["sha256"] for record in c1_records
+    )
+
+    tracking_doc = tmp_path / "TRACKING.md"
+    tracking_doc.write_text(
+        "# Tracking\n\n<!-- TRACKING:START -->\nold\n<!-- TRACKING:END -->\n",
+        encoding="utf-8",
+    )
+    tracking = _run_tool(
+        "06_update_tracking.py",
+        tmp_path,
+        ["--metrics-dir", "results/metrics", "--doc", str(tracking_doc)],
+    )
+    assert tracking.returncode == 0, tracking.stderr
+    rendered = tracking_doc.read_text(encoding="utf-8")
+    assert "| EXP-MOCK-001 | C0 | None |" in rendered
+    assert "| EXP-C1-MOCK | C1 | None |" in rendered
+    assert "| Completado |" in rendered
+
+    checked = _run_tool(
+        "06_update_tracking.py",
+        tmp_path,
+        ["--metrics-dir", "results/metrics", "--doc", str(tracking_doc), "--check"],
+    )
+    assert checked.returncode == 0, checked.stderr
