@@ -135,3 +135,11 @@ def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
     cached_payload = json.loads(cached.stdout)
     assert [run["cache_key"] for run in cached_payload["runs"]] == cache_keys
     assert all(run["from_cache"] is True for run in cached_payload["runs"])
+
+    attack_manifest = adversarial_dir / "attack_runs" / "EXP-MOCK-FGSM.json"
+    assert attack_manifest.exists()
+    manifest_payload = json.loads(attack_manifest.read_text(encoding="utf-8"))
+    assert manifest_payload["exp_id"] == "EXP-MOCK-FGSM"
+    assert manifest_payload["source_exp_id"] == "EXP-MOCK-001"
+    assert manifest_payload["model_hash"] == run_manifest["weights"]["sha256"]
+    assert {run["cache_key"] for run in manifest_payload["runs"]} == set(cache_keys)

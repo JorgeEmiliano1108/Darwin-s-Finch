@@ -1,0 +1,114 @@
+"""Evaluate C1 on the adversarial examples generated for C0 (ADR-0004).
+
+C1 never regenerates attacks. It consumes the cached ``adv_input_ids`` of the
+source C0 and predicts on the exact same examples, so the C0/C1 comparison is
+paired and reproducible.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from darwin_ann.attack import AdversarialExamples, load_cached_examples
+from darwin_ann.model import predict_logits
+
+
+@dataclass(frozen=True)
+class AttackEvaluation:
+    """Predictions of one model over one cached adversarial example set."""
+
+    attack: str
+    epsilon: float
+    iterations: int
+    seed: int
+    cache_key: str
+    labels: torch.Tensor
+    clean_logits: torch.Tensor
+    adv_logits: torch.Tensor
+    clean_preds: torch.Tensor
+    adv_preds: torch.Tensor
+
+    def __post_init__(self) -> None:
+        n_examples = int(self.labels.numel())
+        for name in ("clean_preds", "adv_preds"):
+            if tuple(getattr(self, name).shape) != (n_examples,):
+                raise ValueError(f"{name} debe tener forma ({n_examples},)")
+        if self.clean_logits.shape[0] != n_examples or self.adv_logits.shape[0] != n_examples:
+            raise ValueError("Los logits deben tener una fila por ejemplo")
+
+    @property
+    def n_examples(self) -> int:
+        return int(self.labels.numel())
+
+
+def evaluate_on_c0_attacks(
+    model: nn.Module,
+    manifest_path: str | Path,
+    *,
+    results_dir: str | Path | None = None,
+    device: str | torch.device = "auto",
+) -> list[AttackEvaluation]:
+    """Evaluate ``model`` over every attack listed in a C0 run manifest."""
+
+    path = Path(manifest_path)
+    if not path.exists():
+        raise FileNotFoundError(f"No existe el manifiesto de ataques: {path}")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest.get("schema_version") != 1:
+        raise ValueError("La versión del esquema de ataques no coincide")
+    if not isinstance(manifest.get("runs"), list) or not manifest["runs"]:
+        raise ValueError(f"El manifiesto {path} no contiene ataques")
+
+    cache_dir = Path(results_dir) if results_dir is not None else path.parent.parent
+    model_hash = manifest.get("model_hash")
+    split_hash = manifest.get("split_hash")
+    if not isinstance(model_hash, str) or not isinstance(split_hash, str):
+        raise ValueError(f"El manifiesto {path} no declara los hashes del generador")
+
+    evaluations = []
+    for run in manifest["runs"]:
+        examples = load_cached_examples(
+            cache_dir,
+            str(run["cache_key"]),
+            expected_model_hash=model_hash,
+            expected_split_hash=split_hash,
+        )
+        evaluations.append(_evaluate_examples(model, examples, device=device))
+    return evaluations
+
+
+def _evaluate_examples(
+    model: nn.Module,
+    examples: AdversarialExamples,
+    *,
+    device: str | torch.device,
+) -> AttackEvaluation:
+    clean_logits = predict_logits(
+        model,
+        examples.clean_input_ids,
+        examples.attention_mask,
+        device=device,
+    )
+    adv_logits = predict_logits(
+        model,
+        examples.adv_input_ids,
+        examples.attention_mask,
+        device=device,
+    )
+    return AttackEvaluation(
+        attack=examples.attack,
+        epsilon=examples.epsilon,
+        iterations=examples.iterations,
+        seed=examples.seed,
+        cache_key=examples.cache_key,
+        labels=examples.labels,
+        clean_logits=clean_logits,
+        adv_logits=adv_logits,
+        clean_preds=clean_logits.argmax(dim=-1),
+        adv_preds=adv_logits.argmax(dim=-1),
+    )

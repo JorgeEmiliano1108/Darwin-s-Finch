@@ -45,7 +45,7 @@ class MaskedLinear(nn.Module):
         self.out_features = linear.out_features
         self.weight = nn.Parameter(linear.weight.detach().clone())
         self.bias = nn.Parameter(linear.bias.detach().clone()) if linear.bias is not None else None
-        self.register_buffer("mask", mask.detach().bool().clone())
+        self.register_buffer("mask", mask.detach().bool().clone().to(self.weight.device))
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return F.linear(inputs, self.weight * self.mask, self.bias)

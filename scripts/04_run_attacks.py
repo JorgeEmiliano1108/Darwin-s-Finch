@@ -14,7 +14,7 @@ _SRC = _PROJECT_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from darwin_ann.attack import AttackContext, run_attack
+from darwin_ann.attack import AttackContext, run_attack, write_attack_run_manifest
 from darwin_ann.config import load_config
 from darwin_ann.data import build_dataloaders, load_splits
 from darwin_ann.model import load_c0
@@ -87,12 +87,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             runs.append(result.summary())
 
+    manifest_path = write_attack_run_manifest(
+        app.attack.results_dir,
+        exp_id=app.exp_id,
+        source_exp_id=source_exp_id,
+        model_hash=context.model_hash,
+        split_hash=context.split_hash,
+        runs=runs,
+    )
+
     print(
         json.dumps(
             {
                 "exp_id": app.exp_id,
                 "source_exp_id": source_exp_id,
                 "results_dir": str(app.attack.results_dir),
+                "manifest_path": str(manifest_path),
                 "runs": runs,
             },
             indent=2,

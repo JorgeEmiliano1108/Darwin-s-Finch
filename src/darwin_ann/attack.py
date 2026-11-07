@@ -154,6 +154,122 @@ class AttackResult:
         }
 
 
+@dataclass(frozen=True)
+class AdversarialExamples:
+    """The attack inputs needed to evaluate another model on the same examples."""
+
+    clean_input_ids: torch.Tensor
+    adv_input_ids: torch.Tensor
+    attention_mask: torch.Tensor
+    labels: torch.Tensor
+    attack: str
+    epsilon: float
+    iterations: int
+    seed: int
+    cache_key: str
+    model_hash: str
+    split_hash: str
+    artifact_sha256: str
+
+    def __post_init__(self) -> None:
+        n_examples, length = self.adv_input_ids.shape
+        for name, tensor, shape in (
+            ("clean_input_ids", self.clean_input_ids, (n_examples, length)),
+            ("attention_mask", self.attention_mask, (n_examples, length)),
+            ("labels", self.labels, (n_examples,)),
+        ):
+            if tuple(tensor.shape) != shape:
+                raise ValueError(f"{name} tiene forma {tuple(tensor.shape)}, esperada {shape}")
+        if self.attack not in ALLOWED_ATTACKS:
+            raise ValueError(f"attack debe ser uno de {sorted(ALLOWED_ATTACKS)}")
+
+    @property
+    def n_examples(self) -> int:
+        return int(self.labels.numel())
+
+
+def load_cached_examples(
+    results_dir: str | Path,
+    cache_key: str,
+    *,
+    expected_model_hash: str | None = None,
+    expected_split_hash: str | None = None,
+) -> AdversarialExamples:
+    """Load a validated cached attack without regenerating it.
+
+    The cache belongs to the model that generated the examples. Callers that
+    evaluate a different model (C1) pass the generator hashes so a mismatched
+    artifact is rejected instead of silently mixing experiments.
+    """
+
+    directory = Path(results_dir)
+    artifact = directory / f"{cache_key}.pt"
+    manifest = directory / f"{cache_key}.json"
+    metadata, payload = _read_cache_entry(artifact, manifest, cache_key=cache_key)
+
+    if expected_model_hash is not None and metadata.get("model_hash") != expected_model_hash:
+        raise ValueError(
+            f"El artefacto {cache_key} fue generado por otro modelo: "
+            f"{metadata.get('model_hash')!r} != {expected_model_hash!r}"
+        )
+    if expected_split_hash is not None and metadata.get("split_hash") != expected_split_hash:
+        raise ValueError(
+            f"El artefacto {cache_key} usa otro split: "
+            f"{metadata.get('split_hash')!r} != {expected_split_hash!r}"
+        )
+
+    return AdversarialExamples(
+        clean_input_ids=payload["clean_input_ids"],
+        adv_input_ids=payload["adv_input_ids"],
+        attention_mask=payload["attention_mask"],
+        labels=payload["labels"],
+        attack=str(metadata["attack"]),
+        epsilon=float(metadata["epsilon"]),
+        iterations=int(metadata["iterations"]),
+        seed=int(metadata["seed"]),
+        cache_key=cache_key,
+        model_hash=str(metadata["model_hash"]),
+        split_hash=str(metadata["split_hash"]),
+        artifact_sha256=str(metadata["artifact_sha256"]),
+    )
+
+
+def write_attack_run_manifest(
+    results_dir: str | Path,
+    *,
+    exp_id: str,
+    source_exp_id: str,
+    model_hash: str,
+    split_hash: str,
+    runs: list[dict[str, Any]],
+) -> Path:
+    """Persist the attack matrix of one run for downstream evaluation."""
+
+    directory = Path(results_dir) / "attack_runs"
+    payload = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "exp_id": exp_id,
+        "source_exp_id": source_exp_id,
+        "model_hash": model_hash,
+        "split_hash": split_hash,
+        "runs": sorted(
+            (
+                {
+                    "attack": run["attack"],
+                    "epsilon": float(run["epsilon"]),
+                    "iterations": int(run["iterations"]),
+                    "seed": int(run["seed"]),
+                    "cache_key": run["cache_key"],
+                    "n_examples": int(run["n_examples"]),
+                }
+                for run in runs
+            ),
+            key=lambda run: (run["attack"], run["epsilon"], run["iterations"]),
+        ),
+    }
+    return write_once_json(directory / f"{exp_id}.json", payload)
+
+
 def l0_budget(epsilon: float, eligible: int) -> int:
     """Return ``max(1, floor(epsilon * eligible))``, or 0 without a budget."""
 
@@ -591,6 +707,31 @@ def _load_cache(
     artifact, manifest = _cache_paths(context, cache_key)
     if not artifact.exists() and not manifest.exists():
         return None
+
+    metadata, payload = _read_cache_entry(artifact, manifest, cache_key=cache_key)
+    expected = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "attack": attack,
+        "epsilon": float(epsilon),
+        "iterations": int(iterations),
+        "seed": int(seed),
+    }
+    for key, value in expected.items():
+        actual = metadata.get(key) if key == "schema_version" else payload.get(key)
+        if actual != value:
+            raise ValueError(
+                f"El artefacto {artifact} no coincide con la petición en '{key}': "
+                f"{actual!r} != {value!r}"
+            )
+    return payload
+
+
+def _read_cache_entry(
+    artifact: Path,
+    manifest: Path,
+    *,
+    cache_key: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     if not artifact.exists() or not manifest.exists():
         raise ValueError(
             f"Caché adversarial incompleta para {cache_key}: existen {artifact.exists()=} "
@@ -608,20 +749,9 @@ def _load_cache(
     payload = torch.load(artifact, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict):
         raise ValueError(f"El artefacto {artifact} no contiene un mapeo")
-    expected = {
-        "schema_version": CACHE_SCHEMA_VERSION,
-        "attack": attack,
-        "epsilon": float(epsilon),
-        "iterations": int(iterations),
-        "seed": int(seed),
-    }
-    for key, value in expected.items():
-        if payload.get(key) != value:
-            raise ValueError(
-                f"El artefacto {artifact} no coincide con la petición en '{key}': "
-                f"{payload.get(key)!r} != {value!r}"
-            )
-    return payload
+    if payload.get("schema_version") != CACHE_SCHEMA_VERSION:
+        raise ValueError("La versión del esquema del artefacto no coincide")
+    return metadata, payload
 
 
 def _store_cache(context: AttackContext, cache_key: str, payload: dict[str, Any]) -> None:
