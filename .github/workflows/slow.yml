@@ -3,12 +3,17 @@ name: Slow DNABERT-2
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   real-model:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true

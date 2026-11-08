@@ -5,6 +5,9 @@ on:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -15,11 +18,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
       - name: Install locked environment
         run: uv sync --frozen --all-groups
+      - name: Audit dependencies (report only)
+        run: uv audit --frozen
+        continue-on-error: true
       - name: Lint
         run: uv run --frozen ruff check .
       - name: Format

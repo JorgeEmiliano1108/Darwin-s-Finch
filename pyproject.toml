@@ -11,7 +11,6 @@ dependencies = [
   "torch==2.15.0",
   "transformers==4.57.6",
   "tokenizers==0.22.2",
-  "datasets==4.8.5",
   "huggingface-hub==0.36.2",
   "numpy==2.3.3",
   "pandas==2.3.3",

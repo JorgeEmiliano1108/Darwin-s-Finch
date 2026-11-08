@@ -33,6 +33,7 @@ _ALLOWED_TOP_LEVEL = {
     "attack",
 }
 _EXP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PINNED_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def validate_exp_id(exp_id: str) -> str:
@@ -120,6 +121,10 @@ class ModelConfig:
     def __post_init__(self) -> None:
         if not self.model_id:
             raise ValueError("model_id no puede estar vacío")
+        if not self.use_mock and not _PINNED_REVISION_RE.fullmatch(self.revision or ""):
+            raise ValueError(
+                "revision debe ser un commit SHA de 40 caracteres cuando use_mock=False"
+            )
         if self.num_labels < 2:
             raise ValueError("num_labels debe ser al menos 2")
         if not 0.0 <= self.dropout < 1.0:

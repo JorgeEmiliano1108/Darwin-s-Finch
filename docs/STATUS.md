@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-11-07.
+> Última actualización: 2026-11-08.
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
 > extremo con los scripts 01→06, la suite rápida es determinista y sin red, y
@@ -36,6 +36,7 @@
 | `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, FGSM, PGD, caché y manifiesto de ataques |
 | `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad y máscaras |
 | `C1` | `src/darwin_ann/c1.py` | Implementado: `build_c1_experiment`, `load_c1`, sidecars de procedencia |
+| `Provenance` | `src/darwin_ann/provenance.py` | Implementado: verificación fail-closed de runs, ataques y checkpoints C1 |
 | `Adversarial eval` | `src/darwin_ann/adversarial_eval.py` | Implementado: C1 evalúa los artefactos C0 sin reatacar |
 | `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, ASR, Delta AUC y baseline trivial |
 | `Metrics report` | `src/darwin_ann/metrics_report.py` | Implementado: validación de hashes/generador y registros `results/metrics` |
@@ -57,6 +58,7 @@
 | D9 | C1 carga C0, poda capas 1–11, persiste máscaras y distribución determinista | ADR-0001/0003/0004 |
 | D10 | La caché adversarial pertenece al generador C0; C1 consume `adv_input_ids` | ADR-0011 |
 | D11 | Métricas nativas puras; JSON es la fuente de verdad; MLflow fuera del camino crítico | ADR-0012 |
+| D12 | Cadena de suministro: `revision` fijada obligatoria, lock con hashes, auditoría informativa y Dependabot | ADR-0014 |
 
 ## Contratos verificados en Fase 1
 
@@ -153,6 +155,15 @@
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
   `pytorch_model.bin` local; el checkpoint propio no contiene el código remoto.
 - `pytest` por defecto excluye `slow`; `pytest -m slow` lo activa.
+- `use_mock=False` exige una revisión de 40 caracteres hexadecimales; ramas y
+  etiquetas flotantes se rechazan en `ModelConfig`.
+- `datasets` se eliminó del conjunto directo: no lo usa el pipeline nativo y
+  arrastraba 16 transitivas. `fsspec` permanece por `huggingface-hub` y se fijó
+  en `2026.9.0`.
+- CI declara `permissions: contents: read`, no persiste credenciales y ejecuta
+  `uv audit --frozen` en modo informativo; Dependabot cubre `uv` y Actions.
+- `SECURITY.md` documenta el modelo de amenazas y el riesgo aceptado de
+  `transformers` 4.x mientras la lane `slow` siga verde.
 
 ## Deuda pendiente (heredada del análisis)
 

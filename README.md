@@ -102,7 +102,8 @@ Este camino descarga pesos y tokenizer; no está cubierto por la suite rápida.
 DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. La atención
 usa siempre la rama PyTorch portable (no el kernel Triton), para que CPU y GPU
 produzcan el mismo comportamiento; `einops` es necesario porque el código remoto
-lo importa al cargar.
+lo importa al cargar. `use_mock=False` rechaza cualquier revisión que no sea un
+commit SHA de 40 caracteres hexadecimales.
 
 ## Estructura
 
@@ -122,6 +123,7 @@ src/darwin_ann/
   attack.py         FGSM/PGD nativo, TokenSpace y caché adversarial
   plasticity.py     Pruning estructural, máscaras y diversidad sináptica
   c1.py             Construcción, persistencia y carga de C1
+  provenance.py     Verificación fail-closed de runs, ataques y checkpoints C1
   adversarial_eval.py Evaluación de C1 sobre artefactos adversariales C0
   metrics.py        AUC, ASR, Delta AUC y baseline trivial
   metrics_report.py Informe validado en results/metrics
@@ -155,3 +157,4 @@ suite rápida con el lock congelado; el modelo real corre en el workflow manual
 - [`docs/STATUS.md`](docs/STATUS.md) — qué está hecho, qué no y por qué.
 - [`docs/CONTEXT.md`](docs/CONTEXT.md) — vocabulario de dominio.
 - [`docs/adr/`](docs/adr/) — decisiones arquitectónicas.
+- [`SECURITY.md`](SECURITY.md) — modelo de amenazas y riesgos aceptados.

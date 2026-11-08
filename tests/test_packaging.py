@@ -14,7 +14,7 @@ def test_pyproject_declares_pinned_runtime_dependencies() -> None:
 
     assert any(item.startswith("torch==") for item in dependencies)
     assert all("==" in item for item in dependencies)
-    dead = ("mlflow", "accelerate", "peft", "scipy")
+    dead = ("mlflow", "accelerate", "peft", "scipy", "datasets")
     assert not any(item.startswith(dead) for item in dependencies)
 
 

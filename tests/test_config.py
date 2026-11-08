@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from darwin_ann.config import AppConfig, load_config, validate_exp_id
+from darwin_ann.config import AppConfig, ModelConfig, load_config, validate_exp_id
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -117,6 +117,17 @@ def test_production_config_pins_revision_and_uses_data_batch_size() -> None:
     assert app.model.revision == "7bce263b15377fc15361f52cfab88f8b586abda0"
     assert app.data.batch_size == 32
     assert app.training.exp_id == app.exp_id
+
+
+def test_production_model_requires_a_pinned_revision() -> None:
+    with pytest.raises(ValueError, match="revision"):
+        ModelConfig(use_mock=False, revision=None)
+    with pytest.raises(ValueError, match="revision"):
+        ModelConfig(use_mock=False, revision="main")
+
+    pinned = ModelConfig(use_mock=False, revision="a" * 40)
+    assert pinned.revision == "a" * 40
+    assert ModelConfig(use_mock=True, revision=None).revision is None
 
 
 def test_to_dict_is_json_serializable_and_single_seed() -> None:
