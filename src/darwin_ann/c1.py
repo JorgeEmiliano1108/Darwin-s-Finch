@@ -5,10 +5,14 @@ The module owns the C1 checkpoint contract:
 - ``models/c1/{exp_id}/pytorch_model.bin`` holds the wrapped weights.
 - ``pruning_masks.pt`` and ``diversity_masks.pt`` hold the effective masks.
 - ``plasticity.json`` records the source experiment, hashes and hyperparameters.
+
+Loading goes through :mod:`darwin_ann.provenance`: the sidecar, both mask
+hashes and the source identity are verified before any weights are loaded.
 """
 
 from __future__ import annotations
 
+import pickle
 import shutil
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -18,29 +22,27 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from darwin_ann.artifacts import write_once_json, write_once_yaml
+from darwin_ann.artifacts import sha256_file, write_once_json, write_once_yaml
 from darwin_ann.config import AppConfig, ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.model import build_c0, evaluate
-from darwin_ann.plasticity import (
-    C1Result,
-    build_c1,
-    load_masks,
-    save_masks,
-    wrap_with_masks,
+from darwin_ann.plasticity import C1Result, build_c1, save_masks, wrap_with_masks
+from darwin_ann.provenance import (
+    C1_SCHEMA_VERSION,
+    DIVERSITY_MASKS_NAME,
+    PLASTICITY_NAME,
+    PRUNING_MASKS_NAME,
+    ProvenanceError,
+    is_sha256,
+    load_c1_sidecar,
 )
 from darwin_ann.runs import (
     build_run_manifest,
     run_dir,
-    sha256_path,
     weights_dir,
     write_metrics,
     write_run_manifest,
 )
 from darwin_ann.training import finetune_c0, save_checkpoint
-
-PRUNING_MASKS_NAME = "pruning_masks.pt"
-DIVERSITY_MASKS_NAME = "diversity_masks.pt"
-PLASTICITY_NAME = "plasticity.json"
 
 
 @dataclass(frozen=True)
@@ -64,12 +66,14 @@ def build_c1_experiment(
     *,
     app_config: AppConfig | None = None,
     data_info: dict[str, Any] | None = None,
-    source_weights_sha256: str | None = None,
+    source_weights_sha256: str,
 ) -> C1BuildResult:
     """Prune, diversify and optionally recover C1, writing all provenance."""
 
     if plasticity.source_exp_id is None:
         raise ValueError("plasticity.source_exp_id es obligatorio para construir C1")
+    if not is_sha256(source_weights_sha256):
+        raise ValueError("source_weights_sha256 debe ser un SHA-256 hexadecimal")
 
     c1 = build_c1(model, plasticity, seed=cfg.seed)
     run_path = run_dir(cfg)
@@ -141,29 +145,37 @@ def build_c1_experiment(
     )
 
 
-def load_c1(cfg: ModelConfig, weights_path: str | Path) -> nn.Module:
-    """Rebuild the masked architecture and load a persisted C1 checkpoint."""
+def load_c1(
+    cfg: ModelConfig,
+    weights_path: str | Path,
+    *,
+    expected_source_exp_id: str | None = None,
+    expected_source_weights_sha256: str | None = None,
+) -> nn.Module:
+    """Rebuild a C1 checkpoint only after verifying its full provenance."""
 
     path = Path(weights_path)
     if path.is_file():
         path = path.parent
-    if not path.exists():
-        raise FileNotFoundError(f"No existe el checkpoint de C1: {path}")
-
-    effective_path = path / DIVERSITY_MASKS_NAME
-    if not effective_path.exists():
-        effective_path = path / PRUNING_MASKS_NAME
-    if not effective_path.exists():
-        raise FileNotFoundError(f"Faltan las máscaras de C1 en {path}")
-
-    model = build_c0(cfg)
-    model = wrap_with_masks(model, load_masks(effective_path))
+    sidecar = load_c1_sidecar(
+        path,
+        expected_source_exp_id=expected_source_exp_id,
+        expected_source_weights_sha256=expected_source_weights_sha256,
+    )
 
     checkpoint = path / "pytorch_model.bin"
     if not checkpoint.exists():
-        raise FileNotFoundError(f"Falta {checkpoint}")
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    model.load_state_dict(state)
+        raise ProvenanceError("missing_c1_weights", f"Falta {checkpoint}")
+
+    model = build_c0(cfg)
+    model = wrap_with_masks(model, sidecar.masks)
+    try:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+    except (OSError, pickle.UnpicklingError, RuntimeError, ValueError) as exc:
+        raise ProvenanceError(
+            "invalid_c1_weights", f"El checkpoint {checkpoint} no es válido: {exc}"
+        ) from exc
     model.eval()
     return model
 
@@ -173,14 +185,14 @@ def _write_c1_sidecars(
     c1: C1Result,
     *,
     plasticity: PlasticityConfig,
-    source_weights_sha256: str | None,
+    source_weights_sha256: str,
 ) -> dict[str, Any]:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     pruning_path = save_masks(checkpoint_dir / PRUNING_MASKS_NAME, c1.pruning_masks)
     diversity_path = save_masks(checkpoint_dir / DIVERSITY_MASKS_NAME, c1.diversity_masks)
 
     payload: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": C1_SCHEMA_VERSION,
         "source_exp_id": plasticity.source_exp_id,
         "source_weights_sha256": source_weights_sha256,
         "sparsity": c1.sparsity,
@@ -191,8 +203,8 @@ def _write_c1_sidecars(
         "seed": c1.seed,
         "n_pruned": c1.n_pruned,
         "n_eligible": c1.n_eligible,
-        "pruning_masks_sha256": sha256_path(pruning_path),
-        "diversity_masks_sha256": sha256_path(diversity_path),
+        "pruning_masks_sha256": sha256_file(pruning_path),
+        "diversity_masks_sha256": sha256_file(diversity_path),
     }
     write_once_json(checkpoint_dir / PLASTICITY_NAME, payload)
     return payload

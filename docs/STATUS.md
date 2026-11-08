@@ -112,6 +112,9 @@
 - `models/c1/{exp_id}` contiene pesos, `pruning_masks.pt`,
   `diversity_masks.pt` y `plasticity.json`; `load_c1` reconstruye las máscaras
   antes de cargar el state dict.
+- `load_c1` falla cerrado: exige `plasticity.json`, verifica los hashes de
+  ambas máscaras, comprueba que diversidad sea subconjunto de pruning y que la
+  fuente C0 coincida con el manifiesto cuando se le pasa el hash esperado.
 - El manifiesto del run incluye `source_exp_id`, `recovery_epochs` y el hash
   del directorio de pesos.
 
@@ -121,9 +124,12 @@
   `n_clean_correct`, `n_total`, `Adv AUC` y `Delta AUC`.
 - El baseline trivial es determinista por seed y se registra como diagnóstico
   (`sanity_passed`).
-- Un fallo de procedencia (pesos cambiados, generador o split distinto, run no
-  exitoso) produce `valid=false`, `Pendiente`, ASR/Delta `null` y ningún JSON
-  parcial.
+- Un fallo de procedencia (pesos cambiados, generador, fuente o split distinto,
+  run no exitoso, sidecar C1 inválido) produce `valid=false`, `Pendiente`,
+  ASR/Delta `null` y ningún JSON parcial.
+- El reporte cruza `source_exp_id` y `split_hash` del manifiesto de ataques
+  contra el run evaluado; un ataque de otro experimento o split no publica
+  métricas.
 - C0 y C1 escriben registros en `results/metrics/{exp_id}.json`; los IDs de
   ataque incluyen el experimento del modelo para no colisionar.
 - `scripts/06` solo toca el bloque entre marcadores y `--check` falla si la

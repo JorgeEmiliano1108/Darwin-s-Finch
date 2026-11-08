@@ -12,6 +12,7 @@ from darwin_ann.c1 import build_c1_experiment, load_c1
 from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.model import build_c0, predict_logits
 from darwin_ann.plasticity import MaskedLinear, load_masks
+from darwin_ann.provenance import ProvenanceError
 from darwin_ann.runs import sha256_path
 from tests.support import make_loaders
 
@@ -52,6 +53,8 @@ def _build(
     model: torch.nn.Module,
     config: TrainConfig,
     plasticity: PlasticityConfig,
+    *,
+    source_weights_sha256: str = "a" * 64,
 ):
     loaders = make_loaders(tmp_path)
     return build_c1_experiment(
@@ -62,7 +65,7 @@ def _build(
         config,
         plasticity,
         data_info={"splits_manifest": "sha256:abc"},
-        source_weights_sha256="a" * 64,
+        source_weights_sha256=source_weights_sha256,
     )
 
 
@@ -121,6 +124,95 @@ def test_load_c1_roundtrip_reproduces_logits(tmp_path: Path) -> None:
     expected = predict_logits(result.c1.model, input_ids, attention_mask)
     actual = predict_logits(loaded, input_ids, attention_mask)
     assert torch.allclose(expected, actual, atol=1e-6)
+
+
+def test_load_c1_rejects_a_missing_sidecar(tmp_path: Path) -> None:
+    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+    (result.weights_directory / "plasticity.json").unlink()
+
+    with pytest.raises(ProvenanceError) as exc:
+        load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
+
+    assert exc.value.code == "missing_c1_sidecar"
+
+
+def test_load_c1_rejects_a_tampered_mask(tmp_path: Path) -> None:
+    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+    (result.weights_directory / "pruning_masks.pt").write_bytes(b"not-a-mask")
+
+    with pytest.raises(ProvenanceError) as exc:
+        load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
+
+    assert exc.value.code == "c1_mask_hash_mismatch"
+
+
+def test_load_c1_rejects_missing_or_corrupt_weights(tmp_path: Path) -> None:
+    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+    checkpoint = result.weights_directory / "pytorch_model.bin"
+    cfg = ModelConfig(use_mock=True, num_labels=2)
+
+    checkpoint.unlink()
+    with pytest.raises(ProvenanceError) as missing:
+        load_c1(cfg, result.weights_directory)
+    assert missing.value.code == "missing_c1_weights"
+
+    checkpoint.write_bytes(b"not-a-checkpoint")
+    with pytest.raises(ProvenanceError) as corrupt:
+        load_c1(cfg, result.weights_directory)
+    assert corrupt.value.code == "invalid_c1_weights"
+
+
+def test_load_c1_rejects_diversity_outside_pruning(tmp_path: Path) -> None:
+    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+    weights = result.weights_directory
+    pruning = load_masks(weights / "pruning_masks.pt")
+    diversity = load_masks(weights / "diversity_masks.pt")
+    name = next(iter(pruning))
+    position = tuple((~pruning[name]).nonzero()[0].tolist())
+    diversity[name][position] = True
+
+    diversity_path = weights / "diversity_masks.pt"
+    torch.save(diversity, diversity_path)
+    sidecar_path = weights / "plasticity.json"
+    payload = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    payload["diversity_masks_sha256"] = sha256_path(diversity_path)
+    sidecar_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ProvenanceError) as exc:
+        load_c1(ModelConfig(use_mock=True, num_labels=2), weights)
+
+    assert exc.value.code == "c1_diversity_exceeds_pruning"
+
+
+def test_load_c1_rejects_a_source_identity_mismatch(tmp_path: Path) -> None:
+    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+    cfg = ModelConfig(use_mock=True, num_labels=2)
+
+    with pytest.raises(ProvenanceError) as exp_exc:
+        load_c1(cfg, result.weights_directory, expected_source_exp_id="EXP-OTHER")
+    assert exp_exc.value.code == "c1_source_exp_mismatch"
+
+    with pytest.raises(ProvenanceError) as weights_exc:
+        load_c1(cfg, result.weights_directory, expected_source_weights_sha256="b" * 64)
+    assert weights_exc.value.code == "c1_source_weights_mismatch"
+
+    load_c1(
+        cfg,
+        result.weights_directory,
+        expected_source_exp_id="EXP-C0-SOURCE",
+        expected_source_weights_sha256="a" * 64,
+    )
+
+
+def test_c1_requires_a_source_weights_hash(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="SHA-256"):
+        _build(
+            tmp_path,
+            _mock_model(),
+            _train_config(tmp_path),
+            _plasticity(),
+            source_weights_sha256="not-a-hash",
+        )
 
 
 def test_c1_recovery_writes_history_and_keeps_masks(tmp_path: Path) -> None:

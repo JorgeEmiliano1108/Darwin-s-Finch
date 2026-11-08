@@ -12,7 +12,6 @@ Delta AUC (ADR-0012).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +22,17 @@ from darwin_ann.c1 import load_c1
 from darwin_ann.config import ModelConfig
 from darwin_ann.metrics import compute_attack_metrics, compute_clean_auc, compute_trivial_baseline
 from darwin_ann.model import load_c0
+from darwin_ann.provenance import (
+    ProvenanceError,
+    is_c1_checkpoint,
+    is_sha256,
+    read_json_object,
+    verify_attack_manifest,
+    verify_run_manifest,
+)
 from darwin_ann.runs import sha256_path, write_once_json
 
 METRICS_SCHEMA_VERSION = 1
-_PLASTICITY_NAME = "plasticity.json"
 
 
 def build_metrics_records(
@@ -38,19 +44,19 @@ def build_metrics_records(
     """Return one clean row and one row per attack, without writing anything."""
 
     run_path = Path(run_manifest_path)
-    manifest = _read_json(run_path)
-    _validate_run_manifest(manifest, run_path)
+    manifest = read_json_object(run_path, code="missing_run_manifest")
+    verify_run_manifest(manifest, run_path)
 
     attack_path = Path(attack_manifest_path)
-    attacks = _read_json(attack_path)
-    _validate_attack_manifest(attacks, attack_path)
+    attacks = read_json_object(attack_path, code="missing_attack_manifest")
+    verify_attack_manifest(attacks, attack_path)
 
     weights_path = Path(manifest["weights"]["path"])
     current_weights = sha256_path(weights_path)
     recorded_weights = manifest["weights"].get("sha256")
-    is_c1 = (weights_path / _PLASTICITY_NAME).exists()
+    is_c1 = is_c1_checkpoint(weights_path)
     model_kind = "C1" if is_c1 else "C0"
-    source_hash, source_problem = _source_model_hash(
+    source_exp_id, source_hash, source_problem = _source_model_hash(
         manifest,
         run_path,
         recorded_weights=recorded_weights,
@@ -68,11 +74,18 @@ def build_metrics_records(
         "source_exp_id": attacks.get("source_exp_id"),
     }
 
-    problems = []
+    problems: list[str] = []
     if current_weights is None or current_weights != recorded_weights:
         problems.append("weights_changed")
     if source_problem is not None:
         problems.append(source_problem)
+    if attacks.get("source_exp_id") != source_exp_id:
+        problems.append("attack_source_mismatch")
+    expected_split = _expected_split_hash(manifest)
+    if expected_split is None:
+        problems.append("missing_split_hash")
+    elif attacks.get("split_hash") != expected_split:
+        problems.append("attack_split_mismatch")
     if attacks.get("model_hash") != source_hash:
         problems.append("attack_generator_mismatch")
     if problems:
@@ -83,7 +96,22 @@ def build_metrics_records(
             reason=",".join(problems),
         )
 
-    model = _load_model(manifest, weights_path, is_c1)
+    try:
+        model = _load_model(
+            manifest,
+            weights_path,
+            is_c1=is_c1,
+            source_exp_id=source_exp_id,
+            source_weights_sha256=source_hash,
+        )
+    except ProvenanceError as exc:
+        return _invalid_records(
+            manifest,
+            attacks,
+            common=common,
+            reason=exc.code,
+        )
+
     records = _evaluate_records(
         model,
         manifest,
@@ -252,60 +280,60 @@ def _source_model_hash(
     *,
     recorded_weights: str | None,
     is_c1: bool,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     if not is_c1:
-        return recorded_weights, None
+        if not is_sha256(recorded_weights):
+            return manifest["exp_id"], None, "missing_source_weights"
+        return manifest["exp_id"], recorded_weights, None
 
     source_exp_id = manifest.get("training", {}).get("source_exp_id")
-    if not source_exp_id:
-        return None, "missing_source_exp_id"
+    if not isinstance(source_exp_id, str) or not source_exp_id:
+        return None, None, "missing_source_exp_id"
     source_manifest = run_path.parent.parent / source_exp_id / "run_manifest.json"
     if not source_manifest.exists():
-        return None, "missing_source_manifest"
-    source = _read_json(source_manifest)
+        return source_exp_id, None, "missing_source_manifest"
+    try:
+        source = read_json_object(source_manifest, code="invalid_source_manifest")
+        verify_run_manifest(source, source_manifest)
+    except ProvenanceError:
+        return source_exp_id, None, "invalid_source_manifest"
     source_hash = source.get("weights", {}).get("sha256")
-    if not isinstance(source_hash, str):
-        return None, "missing_source_weights"
-    return source_hash, None
+    if not is_sha256(source_hash):
+        return source_exp_id, None, "missing_source_weights"
+    return source_exp_id, source_hash, None
 
 
-def _load_model(manifest: dict[str, Any], weights_path: Path, is_c1: bool) -> nn.Module:
+def _expected_split_hash(manifest: dict[str, Any]) -> str | None:
+    data = manifest.get("data")
+    if not isinstance(data, dict):
+        return None
+    splits = data.get("split_sha256")
+    if not isinstance(splits, dict):
+        return None
+    value = splits.get("test")
+    return value if isinstance(value, str) and value else None
+
+
+def _load_model(
+    manifest: dict[str, Any],
+    weights_path: Path,
+    *,
+    is_c1: bool,
+    source_exp_id: str | None,
+    source_weights_sha256: str | None,
+) -> nn.Module:
     model_payload = manifest.get("config", {}).get("model")
     if not isinstance(model_payload, dict):
         raise ValueError("El run manifest no declara config.model")
     model_cfg = ModelConfig(**model_payload)
     if is_c1:
-        return load_c1(model_cfg, weights_path)
+        return load_c1(
+            model_cfg,
+            weights_path,
+            expected_source_exp_id=source_exp_id,
+            expected_source_weights_sha256=source_weights_sha256,
+        )
     return load_c0(model_cfg, weights_path)
-
-
-def _validate_run_manifest(manifest: dict[str, Any], path: Path) -> None:
-    if manifest.get("schema_version") != 1:
-        raise ValueError(f"El run manifest {path} tiene un esquema desconocido")
-    if manifest.get("status") != "success":
-        raise ValueError(f"El run {manifest.get('exp_id')} no terminó con éxito")
-    weights = manifest.get("weights")
-    if not isinstance(weights, dict) or not weights.get("path"):
-        raise ValueError(f"El run manifest {path} no declara pesos")
-
-
-def _validate_attack_manifest(manifest: dict[str, Any], path: Path) -> None:
-    if manifest.get("schema_version") != 1:
-        raise ValueError(f"El manifiesto de ataques {path} tiene un esquema desconocido")
-    runs = manifest.get("runs")
-    if not isinstance(runs, list) or not runs:
-        raise ValueError(f"El manifiesto de ataques {path} no contiene ataques")
-    if not manifest.get("model_hash") or not manifest.get("split_hash"):
-        raise ValueError(f"El manifiesto de ataques {path} no declara hashes")
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        raise FileNotFoundError(f"No existe {path}")
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"{path} no contiene un objeto JSON")
-    return payload
 
 
 __all__ = [

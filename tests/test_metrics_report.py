@@ -62,6 +62,7 @@ def _c0_fixture(tmp_path: Path):
         model_id="mock-dnabert",
         seed=42,
         config={"model": asdict(ModelConfig(use_mock=True)), "training": {"device": "cpu"}},
+        data={"split_sha256": {"test": "split-hash"}},
         weights_path=weights_path,
     )
     run_path = tmp_path / "results" / "runs" / "EXP-C0"
@@ -108,11 +109,17 @@ def _c1_run(tmp_path: Path, model, c0_hash: str):
     c1 = build_c1(model, plasticity, seed=42)
     weights_path = tmp_path / "models" / "c1" / "EXP-C1"
     save_checkpoint(c1.model, weights_path, _train_config(tmp_path, weights_path.parent, "EXP-C1"))
-    save_masks(weights_path / "pruning_masks.pt", c1.pruning_masks)
-    save_masks(weights_path / "diversity_masks.pt", c1.diversity_masks)
+    pruning_path = save_masks(weights_path / "pruning_masks.pt", c1.pruning_masks)
+    diversity_path = save_masks(weights_path / "diversity_masks.pt", c1.diversity_masks)
     write_once_json(
         weights_path / "plasticity.json",
-        {"schema_version": 1, "source_exp_id": "EXP-C0", "source_weights_sha256": c0_hash},
+        {
+            "schema_version": 1,
+            "source_exp_id": "EXP-C0",
+            "source_weights_sha256": c0_hash,
+            "pruning_masks_sha256": sha256_path(pruning_path),
+            "diversity_masks_sha256": sha256_path(diversity_path),
+        },
     )
 
     manifest = build_run_manifest(
@@ -124,6 +131,7 @@ def _c1_run(tmp_path: Path, model, c0_hash: str):
             "training": {"device": "cpu", "source_exp_id": "EXP-C0"},
             "plasticity": asdict(plasticity),
         },
+        data={"split_sha256": {"test": "split-hash"}},
         training={"source_exp_id": "EXP-C0"},
         weights_path=weights_path,
     )
@@ -195,3 +203,74 @@ def test_c1_metrics_use_the_c0_attack_generator(tmp_path: Path) -> None:
     assert records[1]["attack"] == "FGSM"
     assert records[1]["generator_model_hash"] == c0_hash
     assert records[1]["asr"] is not None
+
+
+def test_attack_manifest_must_reference_the_run(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    payload = json.loads(attack_path.read_text(encoding="utf-8"))
+    payload["source_exp_id"] = "EXP-OTHER"
+    attack_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "attack_source_mismatch" in records[0]["reason"]
+
+
+def test_attack_manifest_must_use_the_run_split(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    payload = json.loads(attack_path.read_text(encoding="utf-8"))
+    payload["split_hash"] = "another-split"
+    attack_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "attack_split_mismatch" in records[0]["reason"]
+
+
+def test_run_manifest_must_declare_its_test_split(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload.pop("data")
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "missing_split_hash" in records[0]["reason"]
+
+
+def _refresh_weights_hash(manifest_path: Path, weights_path: Path) -> None:
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["weights"]["sha256"] = sha256_path(weights_path)
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_c1_metrics_reject_a_source_weights_mismatch(tmp_path: Path) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+    weights_path = tmp_path / "models" / "c1" / "EXP-C1"
+    sidecar = weights_path / "plasticity.json"
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    payload["source_weights_sha256"] = "b" * 64
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    _refresh_weights_hash(c1_manifest, weights_path)
+
+    records = build_metrics_records(c1_manifest, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "c1_source_weights_mismatch" in records[0]["reason"]
+
+
+def test_c1_metrics_reject_a_missing_sidecar(tmp_path: Path) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+    weights_path = tmp_path / "models" / "c1" / "EXP-C1"
+    (weights_path / "plasticity.json").unlink()
+    _refresh_weights_hash(c1_manifest, weights_path)
+
+    records = build_metrics_records(c1_manifest, attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert "missing_c1_sidecar" in records[0]["reason"]
