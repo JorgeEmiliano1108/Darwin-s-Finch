@@ -99,8 +99,10 @@ python scripts/02_finetune_c0.py --config configs/c0_dnabert2.yaml
 
 Este camino descarga pesos y tokenizer; no está cubierto por la suite rápida.
 
-DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. Si el host no
-tiene `flash-attn`, se usa `attn_implementation="eager"`.
+DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. La atención
+usa siempre la rama PyTorch portable (no el kernel Triton), para que CPU y GPU
+produzcan el mismo comportamiento; `einops` es necesario porque el código remoto
+lo importa al cargar.
 
 ## Estructura
 

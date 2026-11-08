@@ -11,7 +11,14 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from darwin_ann.config import ModelConfig, TrainConfig
-from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0, predict_logits
+from darwin_ann.model import (
+    EvalResult,
+    _prefer_portable_attention,
+    build_c0,
+    evaluate,
+    finetune_c0,
+    predict_logits,
+)
 from tests.support import make_loaders
 
 
@@ -50,6 +57,31 @@ def test_build_c0_returns_two_label_classifier() -> None:
     outputs = model(input_ids=input_ids, attention_mask=attention_mask)
 
     assert outputs.logits.shape == (2, 2)
+
+
+class _AttentionBlock(nn.Module):
+    """Minimal stand-in for DNABERT-2's attention flags."""
+
+    def __init__(self, dropout: float = 0.0) -> None:
+        super().__init__()
+        self.p_dropout = dropout
+        self.dropout = nn.Dropout(dropout)
+
+
+def test_portable_attention_is_always_forced() -> None:
+    model = nn.Sequential(_AttentionBlock(), _AttentionBlock())
+
+    _prefer_portable_attention(model, dropout=0.0)
+
+    for block in model:
+        assert block.p_dropout > 0
+        assert block.dropout.p == 0.0
+
+    _prefer_portable_attention(model, dropout=0.1)
+
+    for block in model:
+        assert block.p_dropout == 0.1
+        assert block.dropout.p == 0.1
 
 
 def test_predict_logits_returns_cpu_logits_without_changing_mode() -> None:

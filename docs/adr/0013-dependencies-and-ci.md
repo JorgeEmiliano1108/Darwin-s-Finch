@@ -21,9 +21,12 @@ anyone noticing. The fast suite must never download DNABERT-2.
   plain `pip`:
   `uv export --format requirements-txt --no-emit-project --all-groups`.
   It is never edited by hand.
-- Dead dependencies (`mlflow`, `accelerate`, `peft`, `einops`, `scipy`) are
-  removed from direct requirements. MLflow can be revisited as an optional
-  mirror after the JSON metrics schema is frozen.
+- Dead dependencies (`mlflow`, `accelerate`, `peft`, `scipy`) are removed from
+  direct requirements. MLflow can be revisited as an optional mirror after the
+  JSON metrics schema is frozen.
+- `einops` stays as a **runtime** dependency: DNABERT-2's remote modeling code
+  imports it at load time even though this repository never calls it directly.
+  The slow DNABERT-2 lane caught this after an earlier removal.
 - `matplotlib` stays in the **dev** group only, because the vendored
   GenoArmory source imports it at module load. The runtime package does not
   depend on it.

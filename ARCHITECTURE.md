@@ -91,7 +91,7 @@ hf download zhihan1996/DNABERT-2-117M \
   --local-dir models/pretrained/DNABERT-2-117M
 ```
 
-DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. Si `flash-attn` no está disponible en el host, usar `attn_implementation="eager"`; no se instala `flash-attn` como dependencia obligatoria.
+DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. La atención usa siempre la rama PyTorch portable en lugar del kernel Triton, para que CPU y GPU se comporten igual; no se instala `flash-attn`. El código remoto importa `einops`, que por eso es una dependencia de runtime.
 
 ---
 

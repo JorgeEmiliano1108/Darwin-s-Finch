@@ -140,6 +140,12 @@
 - El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
+- `pytest -m slow` se ejecutó en CPU el 2026-11-08: 1 test pasado (58 s),
+  incluyendo descarga/carga del checkpoint fijado, FGSM/PGD, C1 y métricas.
+- El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
+  la rama de atención PyTorch, no el kernel Triton.
+- `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
+  `pytorch_model.bin` local; el checkpoint propio no contiene el código remoto.
 - `pytest` por defecto excluye `slow`; `pytest -m slow` lo activa.
 
 ## Deuda pendiente (heredada del análisis)

@@ -139,8 +139,10 @@ def build_c0(cfg: ModelConfig) -> nn.Module:
     )
 
     model.config.hidden_dropout_prob = cfg.dropout
+    model.config.attention_probs_dropout_prob = cfg.dropout
     if hasattr(model.config, "classifier_dropout"):
         model.config.classifier_dropout = cfg.dropout
+    _prefer_portable_attention(model, cfg.dropout)
 
     if cfg.freeze_embeddings:
         for name, parameter in model.named_parameters():
@@ -148,6 +150,23 @@ def build_c0(cfg: ModelConfig) -> nn.Module:
                 parameter.requires_grad = False
 
     return model
+
+
+def _prefer_portable_attention(model: nn.Module, dropout: float) -> None:
+    """Force DNABERT-2's portable PyTorch attention branch.
+
+    The remote ``BertSelfAttention`` takes a Triton kernel whenever its
+    ``p_dropout`` flag is zero. That kernel asserts CUDA tensors and produces
+    device-dependent behaviour. Always selecting the PyTorch branch keeps CPU
+    and GPU runs equivalent, at the cost of some throughput. The real dropout
+    probability stays in ``module.dropout`` and is disabled by ``eval()`` as
+    usual.
+    """
+
+    for module in model.modules():
+        if hasattr(module, "p_dropout") and hasattr(module, "dropout"):
+            module.p_dropout = dropout if dropout > 0 else 1e-12
+            module.dropout.p = dropout
 
 
 def load_c0(cfg: ModelConfig, weights_path: str | Path) -> nn.Module:
@@ -163,20 +182,17 @@ def load_c0(cfg: ModelConfig, weights_path: str | Path) -> nn.Module:
     if not path.exists():
         raise FileNotFoundError(f"No existe el checkpoint de C0: {path}")
 
-    if cfg.use_mock:
-        checkpoint = path / "pytorch_model.bin"
-        if not checkpoint.exists():
-            raise FileNotFoundError(f"Falta {checkpoint}")
-        model = build_c0(cfg)
-        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        model.load_state_dict(state)
-    else:
-        model = AutoModelForSequenceClassification.from_pretrained(
-            path,
-            num_labels=cfg.num_labels,
-            trust_remote_code=True,
-            local_files_only=True,
-        )
+    checkpoint = path / "pytorch_model.bin"
+    if not checkpoint.exists():
+        raise FileNotFoundError(f"Falta {checkpoint}")
+
+    # Build from the pinned model id, not from the checkpoint directory: the
+    # DNABERT-2 checkpoint only stores weights/config, while its custom modeling
+    # code lives in the HuggingFace cache and cannot be resolved from a local
+    # `trust_remote_code=True` path.
+    model = build_c0(cfg)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    model.load_state_dict(state)
 
     model.eval()
     return model
