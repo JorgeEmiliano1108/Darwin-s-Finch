@@ -14,6 +14,42 @@ from sklearn.metrics import roc_auc_score
 
 BOOTSTRAP_RESAMPLES = 1000
 BOOTSTRAP_CONFIDENCE = 0.95
+QUALITY_FLOOR = 0.55
+QUALITY_RANDOM_MARGIN = 0.05
+
+
+@dataclass(frozen=True)
+class QualityGate:
+    """Diagnostic gate that compares clean AUC with trivial baselines."""
+
+    passed: bool
+    margin: float
+    threshold: float
+
+
+def evaluate_quality_gate(
+    clean_auc: float,
+    n_clean_correct: int,
+    *,
+    random_auc: float,
+) -> QualityGate:
+    """Return the documented clean-AUC sanity gate without altering validity."""
+
+    if not 0.0 <= clean_auc <= 1.0 or not 0.0 <= random_auc <= 1.0:
+        raise ValueError("Las AUC deben estar en [0, 1]")
+    if (
+        isinstance(n_clean_correct, bool)
+        or not isinstance(n_clean_correct, int)
+        or n_clean_correct < 0
+    ):
+        raise ValueError("n_clean_correct no puede ser negativo")
+    threshold = max(QUALITY_FLOOR, random_auc + QUALITY_RANDOM_MARGIN)
+    margin = clean_auc - threshold
+    return QualityGate(
+        passed=n_clean_correct > 0 and margin >= 0.0,
+        margin=margin,
+        threshold=threshold,
+    )
 
 
 @dataclass(frozen=True)

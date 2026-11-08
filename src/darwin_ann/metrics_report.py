@@ -25,6 +25,7 @@ from darwin_ann.metrics import (
     compute_attack_metrics,
     compute_clean_auc,
     compute_trivial_baseline,
+    evaluate_quality_gate,
 )
 from darwin_ann.model import load_c0
 from darwin_ann.provenance import (
@@ -172,7 +173,11 @@ def _evaluate_records(
     clean_auc = compute_clean_auc(clean_logits, labels)
     baseline = compute_trivial_baseline(labels, seed=int(manifest["seed"]))
     n_clean_correct = int((clean_logits.argmax(dim=-1) == labels).sum().item())
-    sanity_passed = clean_auc > float(baseline["majority_auc"]) and n_clean_correct > 0
+    quality = evaluate_quality_gate(
+        clean_auc,
+        n_clean_correct,
+        random_auc=float(baseline["random_auc"]),
+    )
     valid = True
 
     clean_record = {
@@ -188,8 +193,9 @@ def _evaluate_records(
         "n_clean_correct": n_clean_correct,
         "n_total": int(labels.numel()),
         "baseline": baseline,
-        "sanity_margin": clean_auc - 0.5,
-        "sanity_passed": sanity_passed,
+        "sanity_margin": quality.margin,
+        "sanity_threshold": quality.threshold,
+        "sanity_passed": quality.passed,
         "uncertainty": None,
         "valid": valid,
         "status": "Completado" if valid else "Pendiente",
@@ -228,8 +234,9 @@ def _evaluate_records(
                 "n_clean_correct": metrics.n_clean_correct,
                 "n_total": metrics.n_total,
                 "baseline": baseline,
-                "sanity_margin": metrics.clean_auc - 0.5,
-                "sanity_passed": sanity_passed,
+                "sanity_margin": quality.margin,
+                "sanity_threshold": quality.threshold,
+                "sanity_passed": quality.passed,
                 "uncertainty": uncertainty.to_dict() if row_valid else None,
                 "valid": row_valid,
                 "status": "Completado" if row_valid else "Pendiente",
@@ -255,6 +262,7 @@ def _invalid_records(
         "n_total": None,
         "baseline": None,
         "sanity_margin": None,
+        "sanity_threshold": None,
         "sanity_passed": False,
         "uncertainty": None,
         "valid": False,

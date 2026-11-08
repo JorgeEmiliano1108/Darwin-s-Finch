@@ -26,7 +26,10 @@ module and the C1 evaluator.
   `n_clean_correct`. No clean-correct examples leaves ASR undefined; the row is
   written as `valid=false` and never fabricates ASR from the full split.
 - Every metrics record includes the trivial baselines (`majority_auc=0.5`,
-  seeded `random_auc`, `majority_acc`) and a `sanity_passed` diagnostic.
+  seeded `random_auc`, `majority_acc`) and a diagnostic gate:
+  `threshold = max(0.55, random_auc + 0.05)`,
+  `sanity_margin = clean_auc - threshold`, and
+  `sanity_passed = n_clean_correct > 0 and sanity_margin >= 0`.
 - `valid` describes **provenance integrity**: hashes, run status, generator
   agreement and at least one clean-correct example. A provenance failure writes
   `valid=false`, `status="Pendiente"` and no ASR/Delta AUC.

@@ -126,7 +126,9 @@
 - `compute_attack_metrics` restringe ASR a los aciertos limpios y publica
   `n_clean_correct`, `n_total`, `Adv AUC` y `Delta AUC`.
 - El baseline trivial es determinista por seed y se registra como diagnóstico
-  (`sanity_passed`).
+  (`sanity_passed`). El umbral es `max(0.55, random_auc + 0.05)` y el margen se
+  publica como `sanity_margin`; un run por debajo conserva métricas correctas y
+  no altera `valid` ni `status`.
 - Un fallo de procedencia (pesos cambiados, generador, fuente o split distinto,
   run no exitoso, sidecar C1 inválido) produce `valid=false`, `Pendiente`,
   ASR/Delta `null` y ningún JSON parcial.

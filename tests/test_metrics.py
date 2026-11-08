@@ -11,6 +11,7 @@ from darwin_ann.metrics import (
     compute_attack_metrics,
     compute_clean_auc,
     compute_trivial_baseline,
+    evaluate_quality_gate,
 )
 
 LABELS = torch.tensor([0, 0, 1, 1])
@@ -108,3 +109,29 @@ def test_bootstrap_rejects_invalid_parameters() -> None:
         bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=1, confidence=1.0)
     with pytest.raises(ValueError, match="seed"):
         bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=-1)
+
+
+def test_quality_gate_uses_the_floor_and_the_random_margin() -> None:
+    floor = evaluate_quality_gate(0.60, 3, random_auc=0.50)
+    assert floor.passed is True
+    assert floor.threshold == pytest.approx(0.55)
+    assert floor.margin == pytest.approx(0.05)
+
+    below_floor = evaluate_quality_gate(0.54, 3, random_auc=0.50)
+    assert below_floor.passed is False
+    assert below_floor.margin == pytest.approx(-0.01)
+
+    random_margin = evaluate_quality_gate(0.61, 3, random_auc=0.58)
+    assert random_margin.threshold == pytest.approx(0.63)
+    assert random_margin.passed is False
+    assert random_margin.margin == pytest.approx(-0.02)
+
+    no_clean_correct = evaluate_quality_gate(0.60, 0, random_auc=0.50)
+    assert no_clean_correct.passed is False
+
+
+def test_quality_gate_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="AUC"):
+        evaluate_quality_gate(1.1, 3, random_auc=0.5)
+    with pytest.raises(ValueError, match="n_clean_correct"):
+        evaluate_quality_gate(0.6, -1, random_auc=0.5)

@@ -157,6 +157,10 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert len(records[1]["uncertainty"]["delta_auc"]) == 2
     assert records[0]["uncertainty"] is None
     assert records[0]["baseline"]["majority_auc"] == 0.5
+    expected_threshold = max(0.55, records[0]["baseline"]["random_auc"] + 0.05)
+    assert records[0]["sanity_threshold"] == pytest.approx(expected_threshold)
+    assert records[1]["sanity_threshold"] == pytest.approx(expected_threshold)
+    assert records[0]["sanity_passed"] is (records[0]["sanity_margin"] >= 0)
 
 
 def test_metrics_files_are_write_once_and_idempotent(tmp_path: Path) -> None:
@@ -183,6 +187,7 @@ def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
     assert all(record["asr"] is None for record in records)
     assert all(record["delta_auc"] is None for record in records)
     assert all(record["uncertainty"] is None for record in records)
+    assert all(record["sanity_threshold"] is None for record in records)
     assert "weights_changed" in records[0]["reason"]
 
 

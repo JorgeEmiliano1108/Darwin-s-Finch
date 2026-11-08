@@ -374,8 +374,14 @@ def compute_trivial_baseline(
 - `random_auc`: ROC-AUC de un scorer aleatorio sembrado con `seed`.
 - `majority_acc`: frecuencia de la clase mayoritaria.
 - Devuelve `{"majority_auc": 0.5, "random_auc": float, "majority_acc": float, "n_total": int}`.
-- Se registra como diagnóstico (`sanity_passed`); `valid` describe integridad de
-  procedencia (hashes, estado del run, generador), no calidad del modelo.
+- `evaluate_quality_gate()` aplica el umbral documentado
+  `threshold = max(0.55, random_auc + 0.05)`, publica
+  `sanity_threshold`, `sanity_margin = clean_auc - threshold` y
+  `sanity_passed = n_clean_correct > 0 and margin >= 0`.
+- `sanity_passed` es diagnóstico; `valid` describe integridad de procedencia
+  (hashes, estado del run, generador), no calidad del modelo. Un run con
+  `sanity_passed=false` conserva sus números correctos y no se acepta como
+  evidencia.
 
 **Informe y tracking**
 
@@ -493,7 +499,7 @@ Reglas de rutas:
    `build_dataloaders()` aplica el tokenizer BPE de DNABERT-2 con
    `max_length=128` y devuelve `DataLoader` deterministas.
 5. **Fine-tuning C0.** `finetune_c0()` entrena el clasificador binario con early stopping sobre `val_auc` y guarda checkpoint, tokenizer y configuración resuelta.
-6. **Evaluación limpia de C0 + sanity check.** `compute_clean_auc()` sobre `test` produce `clean_auc_c0`; `compute_trivial_baseline()` calcula `majority_auc`, `random_auc` y `majority_acc`. Gate: `clean_auc_c0 >= max(0.55, random_auc + 0.05)`. Si falla, el run se marca `valid=false`, no se generan ataques y no se reporta ASR ni Delta AUC; permanece en `Pendiente`.
+6. **Evaluación limpia de C0 + sanity check.** `compute_clean_auc()` sobre `test` produce `clean_auc_c0`; `compute_trivial_baseline()` calcula `majority_auc`, `random_auc` y `majority_acc`. Gate diagnóstico: `clean_auc_c0 >= max(0.55, random_auc + 0.05)`. Si falla, se publica `sanity_passed=false` y el run no se acepta como evidencia; `valid` sigue describiendo solo integridad de procedencia (ADR-0012), así que las métricas correctas no se ocultan.
 7. **Generación adversarial.** `run_fgsm_attack()` y `run_pgd_attack()` se ejecutan para cada par `(epsilon, iterations)` de la matriz; los artefactos se cachean por hash.
 8. **Construcción de C1.** `apply_structural_pruning(sparsity=0.30, schedule="magnitude")` y después `apply_synaptic_diversity(noise_std=0.01, mask_ratio=0.1, seed=cfg.seed)`; recovery fine-tune opcional según `configs/c1_pruning.yaml`.
 9. **Evaluación de C1.** Evaluar C1 limpio y sobre los mismos sets adversariales cacheados, con el mismo split `test`.
@@ -535,7 +541,9 @@ Contrato de `results/metrics/{exp_id}.json`:
     "random_auc": 0.487,
     "majority_acc": 0.62
   },
-  "sanity_margin": 0.412,
+  "sanity_margin": 0.362,
+  "sanity_threshold": 0.55,
+  "sanity_passed": true,
   "uncertainty": {
     "method": "percentile_bootstrap",
     "resamples": 1000,
