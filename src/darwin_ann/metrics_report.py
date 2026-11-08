@@ -20,7 +20,12 @@ from torch import nn
 from darwin_ann.adversarial_eval import evaluate_on_c0_attacks
 from darwin_ann.c1 import load_c1
 from darwin_ann.config import ModelConfig
-from darwin_ann.metrics import compute_attack_metrics, compute_clean_auc, compute_trivial_baseline
+from darwin_ann.metrics import (
+    bootstrap_attack_intervals,
+    compute_attack_metrics,
+    compute_clean_auc,
+    compute_trivial_baseline,
+)
 from darwin_ann.model import load_c0
 from darwin_ann.provenance import (
     ProvenanceError,
@@ -185,6 +190,7 @@ def _evaluate_records(
         "baseline": baseline,
         "sanity_margin": clean_auc - 0.5,
         "sanity_passed": sanity_passed,
+        "uncertainty": None,
         "valid": valid,
         "status": "Completado" if valid else "Pendiente",
     }
@@ -195,6 +201,12 @@ def _evaluate_records(
             clean_logits,
             evaluation.adv_logits,
             labels,
+        )
+        uncertainty = bootstrap_attack_intervals(
+            clean_logits,
+            evaluation.adv_logits,
+            labels,
+            seed=int(manifest["seed"]),
         )
         row_valid = metrics.n_clean_correct > 0
         records.append(
@@ -218,6 +230,7 @@ def _evaluate_records(
                 "baseline": baseline,
                 "sanity_margin": metrics.clean_auc - 0.5,
                 "sanity_passed": sanity_passed,
+                "uncertainty": uncertainty.to_dict() if row_valid else None,
                 "valid": row_valid,
                 "status": "Completado" if row_valid else "Pendiente",
             }
@@ -243,6 +256,7 @@ def _invalid_records(
         "baseline": None,
         "sanity_margin": None,
         "sanity_passed": False,
+        "uncertainty": None,
         "valid": False,
         "status": "Pendiente",
         "reason": reason,

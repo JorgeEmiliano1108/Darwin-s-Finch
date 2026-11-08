@@ -7,6 +7,7 @@ import torch
 
 from darwin_ann.metrics import (
     AttackMetrics,
+    bootstrap_attack_intervals,
     compute_attack_metrics,
     compute_clean_auc,
     compute_trivial_baseline,
@@ -67,3 +68,43 @@ def test_trivial_baseline_is_seeded_and_uses_majority_accuracy() -> None:
     assert first["majority_acc"] == pytest.approx(0.75)
     assert first["n_total"] == 4
     assert first["random_auc"] != other["random_auc"]
+
+
+def test_bootstrap_intervals_are_seeded_bounded_and_reproducible() -> None:
+    first = bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=7, resamples=200)
+    second = bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=7, resamples=200)
+
+    assert first == second
+    assert first.asr is not None
+    assert first.delta_auc is not None
+    assert 0.0 <= first.asr[0] <= first.asr[1] <= 1.0
+    assert -1.0 <= first.delta_auc[0] <= first.delta_auc[1] <= 1.0
+    assert first.resamples == 200
+    assert first.confidence == pytest.approx(0.95)
+    payload = first.to_dict()
+    assert payload["method"] == "percentile_bootstrap"
+    assert payload["asr"] == list(first.asr)
+
+
+def test_bootstrap_asr_is_exact_when_every_clean_prediction_is_flipped() -> None:
+    flipped = torch.tensor([[0.0, 2.0], [0.0, 2.0], [2.0, 0.0], [2.0, 0.0]])
+
+    result = bootstrap_attack_intervals(CLEAN, flipped, LABELS, seed=3, resamples=50)
+
+    assert result.asr == (1.0, 1.0)
+
+
+def test_bootstrap_does_not_invent_an_asr_interval_without_clean_correct() -> None:
+    result = bootstrap_attack_intervals(-CLEAN, ADVERSARIAL, LABELS, seed=3, resamples=50)
+
+    assert result.asr is None
+    assert result.delta_auc is not None
+
+
+def test_bootstrap_rejects_invalid_parameters() -> None:
+    with pytest.raises(ValueError, match="resamples"):
+        bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=1, resamples=0)
+    with pytest.raises(ValueError, match="confidence"):
+        bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=1, confidence=1.0)
+    with pytest.raises(ValueError, match="seed"):
+        bootstrap_attack_intervals(CLEAN, ADVERSARIAL, LABELS, seed=-1)

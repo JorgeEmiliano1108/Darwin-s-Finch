@@ -12,6 +12,9 @@ import numpy as np
 import torch
 from sklearn.metrics import roc_auc_score
 
+BOOTSTRAP_RESAMPLES = 1000
+BOOTSTRAP_CONFIDENCE = 0.95
+
 
 @dataclass(frozen=True)
 class AttackMetrics:
@@ -45,6 +48,25 @@ class AttackMetrics:
         }
 
 
+@dataclass(frozen=True)
+class AttackUncertainty:
+    """Percentile bootstrap intervals for ASR and Delta AUC."""
+
+    asr: tuple[float, float] | None
+    delta_auc: tuple[float, float] | None
+    resamples: int
+    confidence: float
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "method": "percentile_bootstrap",
+            "resamples": self.resamples,
+            "confidence": self.confidence,
+            "asr": list(self.asr) if self.asr is not None else None,
+            "delta_auc": list(self.delta_auc) if self.delta_auc is not None else None,
+        }
+
+
 def compute_clean_auc(clean_logits: torch.Tensor, labels: torch.Tensor) -> float:
     """Return ROC-AUC of the positive-class probability of clean logits."""
 
@@ -58,11 +80,7 @@ def compute_attack_metrics(
 ) -> AttackMetrics:
     """Return ASR, adversarial AUC and Delta AUC for paired logits."""
 
-    if clean_logits.shape != adv_logits.shape:
-        raise ValueError("clean_logits y adv_logits deben tener la misma forma")
-    labels = _labels(labels, clean_logits)
-    if clean_logits.size(0) != labels.numel():
-        raise ValueError("Los logits y las etiquetas no tienen el mismo número de ejemplos")
+    labels = _paired_labels(clean_logits, adv_logits, labels)
 
     clean_preds = clean_logits.argmax(dim=-1)
     adv_preds = adv_logits.argmax(dim=-1)
@@ -88,6 +106,71 @@ def compute_attack_metrics(
     )
 
 
+def bootstrap_attack_intervals(
+    clean_logits: torch.Tensor,
+    adv_logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    seed: int,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    confidence: float = BOOTSTRAP_CONFIDENCE,
+) -> AttackUncertainty:
+    """Return paired percentile-bootstrap intervals for ASR and Delta AUC.
+
+    Resampling is deterministic for a given ``seed``. ASR is bootstrapped over
+    the clean-correct examples only, matching its denominator. Resamples with a
+    single class are skipped for Delta AUC because ROC-AUC is undefined there.
+    """
+
+    labels = _paired_labels(clean_logits, adv_logits, labels)
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed debe ser un entero mayor o igual que 0")
+    if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples < 1:
+        raise ValueError("resamples debe ser un entero mayor o igual que 1")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence debe estar en (0, 1)")
+
+    labels_array = labels.numpy()
+    clean_probs = torch.softmax(clean_logits, dim=-1)[:, 1].float().numpy()
+    adv_probs = torch.softmax(adv_logits, dim=-1)[:, 1].float().numpy()
+    clean_correct = clean_logits.argmax(dim=-1).numpy() == labels_array
+    successful = clean_correct & (adv_logits.argmax(dim=-1).numpy() != labels_array)
+
+    rng = np.random.default_rng(seed)
+    asr_interval = None
+    correct_indices = np.flatnonzero(clean_correct)
+    if correct_indices.size:
+        outcomes = successful[correct_indices].astype(np.float64)
+        asr_samples = np.empty(resamples, dtype=np.float64)
+        for index in range(resamples):
+            sample = outcomes[rng.integers(0, outcomes.size, size=outcomes.size)]
+            asr_samples[index] = sample.mean()
+        asr_interval = _percentile_interval(asr_samples, confidence)
+
+    delta_samples = []
+    for _ in range(resamples):
+        indices = rng.integers(0, labels_array.size, size=labels_array.size)
+        sampled_labels = labels_array[indices]
+        if np.unique(sampled_labels).size < 2:
+            continue
+        delta_samples.append(
+            float(
+                roc_auc_score(sampled_labels, clean_probs[indices])
+                - roc_auc_score(sampled_labels, adv_probs[indices])
+            )
+        )
+    delta_interval = (
+        _percentile_interval(np.asarray(delta_samples), confidence) if delta_samples else None
+    )
+
+    return AttackUncertainty(
+        asr=asr_interval,
+        delta_auc=delta_interval,
+        resamples=resamples,
+        confidence=confidence,
+    )
+
+
 def compute_trivial_baseline(labels: torch.Tensor, *, seed: int) -> dict[str, float | int]:
     """Return the majority and seeded-random baselines used as a sanity gate."""
 
@@ -108,6 +191,22 @@ def compute_trivial_baseline(labels: torch.Tensor, *, seed: int) -> dict[str, fl
         "majority_acc": majority_acc,
         "n_total": n_total,
     }
+
+
+def _paired_labels(
+    clean_logits: torch.Tensor,
+    adv_logits: torch.Tensor,
+    labels: torch.Tensor,
+) -> torch.Tensor:
+    if clean_logits.shape != adv_logits.shape:
+        raise ValueError("clean_logits y adv_logits deben tener la misma forma")
+    return _labels(labels, clean_logits)
+
+
+def _percentile_interval(values: np.ndarray, confidence: float) -> tuple[float, float]:
+    alpha = (1.0 - confidence) / 2.0
+    low, high = np.quantile(values, [alpha, 1.0 - alpha])
+    return float(low), float(high)
 
 
 def _auc(logits: torch.Tensor, labels: torch.Tensor) -> float:

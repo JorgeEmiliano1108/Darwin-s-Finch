@@ -356,6 +356,17 @@ def compute_trivial_baseline(
 - Si no hay aciertos limpios, `n_clean_correct=0` y la fila de ataque se marca
   inválida; nunca se inventa un denominador alternativo.
 
+**Incertidumbre**
+
+- `bootstrap_attack_intervals()` devuelve intervalos percentiles al 95% para
+  ASR y Delta AUC, con 1000 remuestreos y la semilla del run (ADR-0015).
+- ASR se remuestrea solo sobre los aciertos limpios; sin aciertos limpios el
+  intervalo es `None`.
+- Delta AUC se remuestrea por pares y omite las réplicas con una sola clase;
+  si ninguna es válida, el intervalo es `None`.
+- El JSON guarda un único objeto `uncertainty`; las filas limpias e inválidas
+  lo dejan en `null`. No altera `valid`, `sanity_passed` ni `status`.
+
 **Sanity check trivial**
 
 - `majority_auc = 0.5` por construcción: un predictor constante produce scores
@@ -525,6 +536,13 @@ Contrato de `results/metrics/{exp_id}.json`:
     "majority_acc": 0.62
   },
   "sanity_margin": 0.412,
+  "uncertainty": {
+    "method": "percentile_bootstrap",
+    "resamples": 1000,
+    "confidence": 0.95,
+    "asr": [0.18, 0.34],
+    "delta_auc": [0.21, 0.48]
+  },
   "valid": true,
   "status": "Completado",
   "run_manifest": "results/runs/EXP-EXAMPLE/run_manifest.json"

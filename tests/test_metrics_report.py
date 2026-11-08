@@ -152,6 +152,10 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert records[1]["exp_id"] == metric_id("EXP-C0", "fgsm", 0.10, 1)
     assert records[1]["asr"] is not None
     assert records[1]["delta_auc"] == pytest.approx(records[1]["clean_auc"] - records[1]["adv_auc"])
+    assert records[1]["uncertainty"]["method"] == "percentile_bootstrap"
+    assert len(records[1]["uncertainty"]["asr"]) == 2
+    assert len(records[1]["uncertainty"]["delta_auc"]) == 2
+    assert records[0]["uncertainty"] is None
     assert records[0]["baseline"]["majority_auc"] == 0.5
 
 
@@ -178,6 +182,7 @@ def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
     assert all(record["status"] == "Pendiente" for record in records)
     assert all(record["asr"] is None for record in records)
     assert all(record["delta_auc"] is None for record in records)
+    assert all(record["uncertainty"] is None for record in records)
     assert "weights_changed" in records[0]["reason"]
 
 

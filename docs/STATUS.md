@@ -38,7 +38,7 @@
 | `C1` | `src/darwin_ann/c1.py` | Implementado: `build_c1_experiment`, `load_c1`, sidecars de procedencia |
 | `Provenance` | `src/darwin_ann/provenance.py` | Implementado: verificación fail-closed de runs, ataques y checkpoints C1 |
 | `Adversarial eval` | `src/darwin_ann/adversarial_eval.py` | Implementado: C1 evalúa los artefactos C0 sin reatacar |
-| `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, ASR, Delta AUC y baseline trivial |
+| `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, ASR, Delta AUC, baseline trivial e intervalos bootstrap |
 | `Metrics report` | `src/darwin_ann/metrics_report.py` | Implementado: validación de hashes/generador y registros `results/metrics` |
 | `Tracking` | `src/darwin_ann/tracking.py` | Implementado: tabla entre marcadores y `--check` |
 | Orquestación | `scripts/01`–`scripts/06` | Implementado para C0, C1, ataques, métricas y tracking |
@@ -59,6 +59,7 @@
 | D10 | La caché adversarial pertenece al generador C0; C1 consume `adv_input_ids` | ADR-0011 |
 | D11 | Métricas nativas puras; JSON es la fuente de verdad; MLflow fuera del camino crítico | ADR-0012 |
 | D12 | Cadena de suministro: `revision` fijada obligatoria, lock con hashes, auditoría informativa y Dependabot | ADR-0014 |
+| D13 | ASR y Delta AUC publican intervalos bootstrap deterministas; no alteran la validez de procedencia | ADR-0015 |
 
 ## Contratos verificados en Fase 1
 
@@ -134,6 +135,9 @@
   métricas.
 - C0 y C1 escriben registros en `results/metrics/{exp_id}.json`; los IDs de
   ataque incluyen el experimento del modelo para no colisionar.
+- ASR y Delta AUC incluyen un objeto `uncertainty` con intervalos percentiles
+  al 95% (1000 remuestreos, semilla del run). Las filas limpias e inválidas lo
+  dejan en `null`; la incertidumbre no cambia `valid` ni `status`.
 - `scripts/06` solo toca el bloque entre marcadores y `--check` falla si la
   tabla está desactualizada.
 
