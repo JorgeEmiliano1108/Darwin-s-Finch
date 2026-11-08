@@ -18,6 +18,7 @@ from darwin_ann.runs import (
     find_project_file,
     git_dirty,
     git_sha,
+    require_sha256_path,
     run_dir,
     sha256_path,
     weights_dir,
@@ -95,6 +96,16 @@ def test_sha256_path_hashes_files_and_directories(tmp_path: Path) -> None:
 
     assert first != second
     assert sha256_path(tmp_path / "missing") is None
+
+
+def test_require_sha256_path_rejects_missing_artifacts(tmp_path: Path) -> None:
+    artifact = tmp_path / "weights.bin"
+    artifact.write_bytes(b"weights")
+
+    assert require_sha256_path(artifact, label="los pesos") == sha256_path(artifact)
+
+    with pytest.raises(FileNotFoundError, match="los pesos"):
+        require_sha256_path(tmp_path / "missing.bin", label="los pesos")
 
 
 def test_build_run_manifest_includes_environment_and_weights(tmp_path: Path) -> None:

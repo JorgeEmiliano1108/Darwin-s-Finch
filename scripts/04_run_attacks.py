@@ -19,7 +19,7 @@ from darwin_ann.config import load_config
 from darwin_ann.data import build_dataloaders, load_splits
 from darwin_ann.model import load_c0
 from darwin_ann.reproducibility import set_global_seed
-from darwin_ann.runs import sha256_path
+from darwin_ann.runs import require_sha256_path
 from darwin_ann.tokenization import build_tokenizer, token_space_for
 
 
@@ -27,13 +27,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path, help="YAML attack config")
     return parser
-
-
-def _required_hash(path: Path, label: str) -> str:
-    digest = sha256_path(path)
-    if digest is None:
-        raise FileNotFoundError(f"No existe {label}: {path}")
-    return digest
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,8 +55,10 @@ def main(argv: list[str] | None = None) -> int:
     context = AttackContext(
         model=model,
         token_space=token_space,
-        model_hash=_required_hash(weights_path, "los pesos de C0"),
-        split_hash=_required_hash(Path(app.data.splits_dir) / "test.parquet", "el split test"),
+        model_hash=require_sha256_path(weights_path, label="los pesos de C0"),
+        split_hash=require_sha256_path(
+            Path(app.data.splits_dir) / "test.parquet", label="el split test"
+        ),
         max_length=app.data.max_length,
         exp_id=app.exp_id,
         source_exp_id=source_exp_id,

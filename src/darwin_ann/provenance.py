@@ -20,7 +20,9 @@ import torch
 
 from darwin_ann.artifacts import sha256_file
 from darwin_ann.attack import ALLOWED_ATTACKS
+from darwin_ann.config import DataConfig
 from darwin_ann.plasticity import load_masks
+from darwin_ann.runs import sha256_path
 
 RUN_SCHEMA_VERSION = 1
 ATTACK_SCHEMA_VERSION = 1
@@ -59,6 +61,26 @@ def is_sha256(value: object) -> bool:
     """Return ``True`` only for a lowercase 64-character SHA-256 digest."""
 
     return isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
+
+
+def build_data_provenance(data: DataConfig) -> dict[str, object]:
+    """Describe the processed data and split files used by a run.
+
+    The descriptor is shared by C0 and C1 manifests; it never writes or
+    creates artifacts, so a missing file surfaces as ``None``.
+    """
+
+    splits_dir = Path(data.splits_dir)
+    manifest = splits_dir / "manifest.json"
+    return {
+        "processed_path": str(data.processed_path),
+        "processed_sha256": sha256_path(data.processed_path),
+        "splits_dir": str(splits_dir),
+        "splits_manifest_sha256": sha256_path(manifest),
+        "split_sha256": {
+            name: sha256_path(splits_dir / f"{name}.parquet") for name in ("train", "val", "test")
+        },
+    }
 
 
 def read_json_object(path: str | Path, *, code: str) -> dict[str, Any]:
@@ -298,6 +320,7 @@ __all__ = [
     "RUN_SCHEMA_VERSION",
     "C1Sidecar",
     "ProvenanceError",
+    "build_data_provenance",
     "is_c1_checkpoint",
     "is_sha256",
     "load_c1_sidecar",

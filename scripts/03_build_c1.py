@@ -15,13 +15,13 @@ _SRC = _PROJECT_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from darwin_ann.artifacts import sha256_file
 from darwin_ann.c1 import build_c1_experiment
-from darwin_ann.config import AppConfig, load_config
+from darwin_ann.config import load_config
 from darwin_ann.data import build_dataloaders, load_splits
 from darwin_ann.model import load_c0
+from darwin_ann.provenance import build_data_provenance
 from darwin_ann.reproducibility import set_global_seed
-from darwin_ann.runs import sha256_path
+from darwin_ann.runs import require_sha256_path
 from darwin_ann.tokenization import build_tokenizer
 
 
@@ -36,20 +36,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _data_provenance(app: AppConfig) -> dict[str, object]:
-    splits_dir = Path(app.data.splits_dir)
-    manifest = splits_dir / "manifest.json"
-    return {
-        "processed_path": str(app.data.processed_path),
-        "processed_sha256": sha256_path(app.data.processed_path),
-        "splits_dir": str(splits_dir),
-        "splits_manifest_sha256": sha256_file(manifest) if manifest.exists() else None,
-        "split_sha256": {
-            name: sha256_path(splits_dir / f"{name}.parquet") for name in ("train", "val", "test")
-        },
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     app = load_config(args.config)
@@ -59,9 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     set_global_seed(app.seed)
 
     source_weights = app.plasticity.source_weights_dir / app.plasticity.source_exp_id
-    source_hash = sha256_path(source_weights)
-    if source_hash is None:
-        raise FileNotFoundError(f"No existe el checkpoint de C0: {source_weights}")
+    source_hash = require_sha256_path(source_weights, label="el checkpoint de C0")
 
     model = load_c0(app.model, source_weights)
     tokenizer = build_tokenizer(app.model)
@@ -77,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         training,
         app.plasticity,
         app_config=app,
-        data_info=_data_provenance(app),
+        data_info=build_data_provenance(app.data),
         source_weights_sha256=source_hash,
     )
 

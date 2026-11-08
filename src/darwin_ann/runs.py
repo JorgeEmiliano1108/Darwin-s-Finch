@@ -143,6 +143,15 @@ def sha256_path(path: str | Path) -> str | None:
     return sha256_json(entries)
 
 
+def require_sha256_path(path: str | Path, *, label: str) -> str:
+    """Return the hash of an existing artifact or fail with a domain message."""
+
+    digest = sha256_path(path)
+    if digest is None:
+        raise FileNotFoundError(f"No existe {label}: {path}")
+    return digest
+
+
 @dataclass(frozen=True)
 class RunManifest:
     """Everything needed to understand where a set of weights came from."""
