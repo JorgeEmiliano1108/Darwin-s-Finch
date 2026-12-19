@@ -15,7 +15,7 @@ dependencies = [
   "numpy==2.3.3",
   "pandas==2.3.3",
   "pyarrow==25.0.1",
-  "scikit-learn==1.9.1",
+  "scikit-learn==1.10.0",
   # Imported by DNABERT-2's remote modeling code.
   "einops==0.8.2",
   "PyYAML==6.0.3",
