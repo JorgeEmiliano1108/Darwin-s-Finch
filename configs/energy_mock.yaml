@@ -1,0 +1,8 @@
+# Supuestos de energía para la estimación a priori.
+# Sustituir por medición local y por el factor oficial de la red, citado y fechado.
+budget_config: configs/budget_mock.yaml
+
+power_watts: 120          # supuesto: TDP de la RTX 4050; no es una medición
+power_range_watts: [80, 140]
+pue: 1.0
+grid_intensity_g_per_kwh: null  # [PENDIENTE: factor oficial SEMARNAT/CFE con año]

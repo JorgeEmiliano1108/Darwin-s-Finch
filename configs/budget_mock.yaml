@@ -1,0 +1,15 @@
+# Presupuesto a priori: trials x folds x epochs x segundos/epoch.
+# Ajusta seconds_per_epoch con la medición real del primer run.
+budget_gpu_hours: 80
+
+conditions:
+  C0: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  C1: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  AdvTrain: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  FreeLB: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  ADFAR: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  Robust SAM: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  C1-poda: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  C1-diversidad: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  C1-homeostasis: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
+  C1-TTA: {trials: 10, folds: 5, epochs: 3, seconds_per_epoch: 90}
