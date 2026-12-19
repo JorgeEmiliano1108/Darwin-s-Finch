@@ -1,0 +1,13 @@
+defaults:
+  - c0_mock
+
+exp_id: EXP-NEG-MOCK-001
+
+data:
+  splits_dir: data/splits_negatives_mock
+
+negatives:
+  enabled: true
+  strategy: cross_guide
+  ratio: 1.0
+  mutations: 2
