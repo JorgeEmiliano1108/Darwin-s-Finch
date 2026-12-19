@@ -31,6 +31,7 @@ _ALLOWED_TOP_LEVEL = {
     "training",
     "plasticity",
     "attack",
+    "negatives",
 }
 _EXP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PINNED_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -66,7 +67,14 @@ class DataConfig:
     test_ratio: float = 0.1
     num_workers: int = 0
     split_tolerance: float = 0.03
+    relaxed_split_tolerance: bool = False
+    min_holdout_groups: int = 1
+    target_identity: float | None = 0.9
+    homology_identity: float | None = None
+    holdout_chromosomes: tuple[str, ...] = ()
+    folds: int = 1
     column_map: dict[str, str] = field(default_factory=dict)
+    dataset_version: str | None = None
     synthetic: bool = False
     synthetic_guides: int = 40
     synthetic_records_per_guide: int = 5
@@ -92,6 +100,25 @@ class DataConfig:
             raise ValueError("train_ratio + val_ratio + test_ratio debe ser 1.0")
         if not 0.0 < self.split_tolerance < 0.5:
             raise ValueError("split_tolerance debe estar en (0, 0.5)")
+        if not isinstance(self.relaxed_split_tolerance, bool):
+            raise TypeError("relaxed_split_tolerance debe ser booleano")
+        if (
+            isinstance(self.min_holdout_groups, bool)
+            or not isinstance(self.min_holdout_groups, int)
+            or self.min_holdout_groups < 1
+        ):
+            raise ValueError("min_holdout_groups debe ser un entero mayor o igual que 1")
+        if self.target_identity is not None and not 0.0 < self.target_identity <= 1.0:
+            raise ValueError("target_identity debe estar en (0, 1] o ser None")
+        if self.homology_identity is not None and not 0.5 <= self.homology_identity <= 1.0:
+            raise ValueError("homology_identity debe estar en [0.5, 1.0]")
+        object.__setattr__(self, "holdout_chromosomes", tuple(self.holdout_chromosomes))
+        if any(not isinstance(chrom, str) or not chrom for chrom in self.holdout_chromosomes):
+            raise ValueError("holdout_chromosomes no admite valores vacíos")
+        if len(set(self.holdout_chromosomes)) != len(self.holdout_chromosomes):
+            raise ValueError("holdout_chromosomes no admite duplicados")
+        if not 1 <= self.folds <= 10:
+            raise ValueError("folds debe estar entre 1 y 10")
         if self.synthetic_guides < 3:
             raise ValueError("synthetic_guides debe ser al menos 3")
         if self.synthetic_records_per_guide < 2:
@@ -103,6 +130,8 @@ class DataConfig:
                 raise TypeError("column_map debe mapear cadenas a cadenas")
             if not source or not target:
                 raise ValueError("column_map no admite claves o valores vacíos")
+        if self.dataset_version is not None and not self.dataset_version.strip():
+            raise ValueError("dataset_version no puede estar vacío")
 
 
 @dataclass(frozen=True)
@@ -155,6 +184,14 @@ class TrainConfig:
     device: str = "auto"
     overwrite: bool = False
     tokenizer_dir: Path | None = None
+    adversarial: bool = False
+    adv_attack: str = "fgsm"
+    adv_epsilon: float = 0.01
+    adv_iterations: int = 1
+    adv_steps: int = 3
+    adv_beta: float = 1.0
+    sam: bool = False
+    sam_rho: float = 0.05
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "results_dir", Path(self.results_dir))
@@ -175,6 +212,20 @@ class TrainConfig:
             raise ValueError("patience debe ser al menos 1")
         if self.min_delta < 0:
             raise ValueError("min_delta debe ser mayor o igual que 0")
+        if self.adv_attack not in {"fgsm", "pgd", "freelb", "adfar"}:
+            raise ValueError("adv_attack debe ser 'fgsm', 'pgd', 'freelb' o 'adfar'")
+        if not 0.0 <= self.adv_epsilon <= 1.0:
+            raise ValueError("adv_epsilon debe estar en [0, 1]")
+        if self.adv_iterations < 1:
+            raise ValueError("adv_iterations debe ser al menos 1")
+        if self.adv_attack == "fgsm" and self.adv_iterations != 1:
+            raise ValueError("fgsm solo admite adv_iterations=1")
+        if self.adv_attack == "freelb" and self.adv_steps < 2:
+            raise ValueError("freelb requiere adv_steps >= 2")
+        if self.adv_beta < 0:
+            raise ValueError("adv_beta debe ser mayor o igual que 0")
+        if not 0.0 < self.sam_rho < 1.0:
+            raise ValueError("sam_rho debe estar en (0, 1)")
         if not 0.0 <= self.warmup_ratio <= 1.0:
             raise ValueError("warmup_ratio debe estar en [0, 1]")
         if self.grad_clip <= 0:
@@ -196,6 +247,10 @@ class PlasticityConfig:
     recovery_epochs: int = 1
     source_exp_id: str | None = None
     source_weights_dir: Path = Path("models/c0")
+    homeostasis: bool = False
+    homeostasis_coefficient: float = 0.1
+    homeostasis_target_mean: float = 0.0
+    homeostasis_target_variance: float = 1.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "source_weights_dir", Path(self.source_weights_dir))
@@ -211,6 +266,10 @@ class PlasticityConfig:
             raise ValueError("mask_ratio debe estar en [0, 1]")
         if self.recovery_epochs < 0:
             raise ValueError("recovery_epochs debe ser mayor o igual que 0")
+        if not 0.0 <= self.homeostasis_coefficient <= 1.0:
+            raise ValueError("homeostasis_coefficient debe estar en [0, 1]")
+        if self.homeostasis_target_variance <= 0:
+            raise ValueError("homeostasis_target_variance debe ser mayor que 0")
 
 
 @dataclass(frozen=True)
@@ -240,6 +299,33 @@ class AttackConfig:
 
 
 @dataclass(frozen=True)
+class NegativePolicyConfig:
+    """How to derive label-0 examples from a positives-only source (ADR-0020)."""
+
+    enabled: bool = False
+    strategy: str = "cross_guide"
+    ratio: float = 1.0
+    seed: int | None = None
+    mutations: int = 2
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise TypeError("negatives.enabled debe ser booleano")
+        if self.strategy not in {"cross_guide", "shuffle"}:
+            raise ValueError("negatives.strategy debe ser 'cross_guide' o 'shuffle'")
+        if not 0.0 < self.ratio <= 10.0:
+            raise ValueError("negatives.ratio debe estar en (0, 10]")
+        if self.seed is not None and (
+            isinstance(self.seed, bool) or not isinstance(self.seed, int) or self.seed < 0
+        ):
+            raise ValueError("negatives.seed debe ser un entero mayor o igual que 0")
+        if isinstance(self.mutations, bool) or not isinstance(self.mutations, int):
+            raise TypeError("negatives.mutations debe ser un entero")
+        if self.mutations < 0:
+            raise ValueError("negatives.mutations no puede ser negativo")
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Resolved configuration for a single experiment."""
 
@@ -248,6 +334,7 @@ class AppConfig:
     training: TrainConfig
     plasticity: PlasticityConfig | None = None
     attack: AttackConfig | None = None
+    negatives: NegativePolicyConfig | None = None
     exp_id: str = "EXP-001"
     seed: int = 42
     source_path: Path = Path("<unknown>")
@@ -276,6 +363,8 @@ class AppConfig:
             payload["plasticity"] = _dump(asdict(self.plasticity))
         if self.attack is not None:
             payload["attack"] = _dump(asdict(self.attack))
+        if self.negatives is not None:
+            payload["negatives"] = _dump(asdict(self.negatives))
         return payload
 
 
@@ -344,12 +433,21 @@ def load_config(path: str | Path) -> AppConfig:
             "attack",
         )
 
+    negatives = None
+    if "negatives" in merged:
+        negatives = _build(
+            NegativePolicyConfig,
+            _section(merged, "negatives", required=True),
+            "negatives",
+        )
+
     return AppConfig(
         data=data,
         model=model,
         training=training,
         plasticity=plasticity,
         attack=attack,
+        negatives=negatives,
         exp_id=exp_id,
         seed=seed,
         source_path=source,

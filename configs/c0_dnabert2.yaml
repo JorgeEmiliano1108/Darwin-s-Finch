@@ -3,6 +3,23 @@ defaults:
 
 exp_id: EXP-C0-DNABERT2
 
+data:
+  # Primary protocol: 80/10/10 grouped by unique guide sequence (and homology),
+  # conditional on a source large enough for >=2 groups in val and test.
+  # K=5 folds are a secondary robustness analysis, not the primary protocol.
+  splits_dir: data/splits/protocol-80-10-10
+  homology_identity: 0.8
+  target_identity: 0.9
+  min_holdout_groups: 2
+  folds: 5
+  dataset_version: tsai2017-table2-2026-12-18
+
+negatives:
+  enabled: true
+  strategy: cross_guide
+  ratio: 1.0
+  mutations: 2
+
 model:
   model_id: zhihan1996/DNABERT-2-117M
   revision: 7bce263b15377fc15361f52cfab88f8b586abda0
