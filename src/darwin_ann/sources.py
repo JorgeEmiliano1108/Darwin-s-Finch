@@ -1,0 +1,322 @@
+"""Adapters from public CIRCLE-Seq tables to the project data contract.
+
+A source yields positives with real coordinates; it never invents negatives.
+The negative-class policy belongs to the training protocol (T-105).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+import pandas as pd
+
+from darwin_ann.data import REQUIRED_COLUMNS, observed_mismatches, validate_circle_seq
+
+
+class DatasetSource(Protocol):
+    """Minimal interface of an external dataset adapter."""
+
+    name: str
+    version: str
+    license: str
+
+    def read(self, path: str | Path) -> pd.DataFrame:
+        """Return a frame that already satisfies the project contract."""
+
+
+@dataclass(frozen=True)
+class CircleSeqSupplementarySource:
+    """Tsai et al. (2017) Supplementary Table 2: detected CIRCLE-Seq sites.
+
+    The table is a list of cleaved sites (positives) with chromosome, 1-based
+    start, strand, an aligned 23-nt off-target sequence (PAM included) and the
+    23-nt target sequence (20-nt protospacer + NGG). The adapter trims the PAM,
+    keeps the protospacer alignment and drops the intended on-target rows.
+    """
+
+    name: str = "tsai-2017-supplementary-table-2"
+    version: str = "2026-12-18"
+    license: str = "Sin licencia explícita declarada; uso académico"
+    sheet: str = "circleSeq"
+    exclude_on_target: bool = True
+
+    def read(self, path: str | Path) -> pd.DataFrame:
+        frame = pd.read_excel(Path(path), sheet_name=self.sheet, header=0)
+        return normalize_circle_seq_table(frame, exclude_on_target=self.exclude_on_target)
+
+
+def normalize_circle_seq_table(
+    df: pd.DataFrame,
+    *,
+    exclude_on_target: bool = True,
+) -> pd.DataFrame:
+    """Map a Tsai-style table to exactly ``REQUIRED_COLUMNS``.
+
+    ``mismatches`` is recomputed from the aligned sequences instead of trusting
+    the published ``Distance`` (which also counts bulges). Rows with
+    ``Distance == 0`` are the intended on-target sites and are excluded by
+    default because they are not off-target examples.
+    """
+
+    required = {
+        "Chromosome",
+        "Start",
+        "Strand",
+        "Off-target Sequence",
+        "Distance",
+        "Targetsite",
+        "Cell",
+        "TargetSequence",
+    }
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise ValueError(f"Faltan columnas de CIRCLE-Seq: {missing}")
+    if df.empty:
+        raise ValueError("La tabla de CIRCLE-Seq está vacía")
+
+    work = df.copy()
+    work = work[work["Off-target Sequence"].notna() & work["TargetSequence"].notna()]
+    if exclude_on_target:
+        work = work[work["Distance"].astype(int) > 0]
+    if work.empty:
+        raise ValueError("No quedan sitios off-target tras excluir el on-target")
+
+    guide = work["TargetSequence"].astype(str).str.upper().str.strip().str[:20]
+    target = work["Off-target Sequence"].astype(str).str.upper().str.strip().str[:20]
+    if (guide.str.len() != 20).any() or (target.str.len() != 20).any():
+        raise ValueError("Las secuencias deben tener al menos 20 nt tras recortar la PAM")
+
+    chromosome = work["Chromosome"].astype(str).str.strip()
+    normalized_chrom = chromosome.map(
+        lambda value: value if value.lower().startswith("chr") else f"chr{value}"
+    )
+    bulge = target.map(lambda value: "DNA" if "-" in value else "none")
+
+    rows = pd.DataFrame(
+        {
+            "record_id": [f"CS-{index:06d}" for index in range(len(work))],
+            "guide_id": (work["Targetsite"].astype(str) + ":" + work["Cell"].astype(str)).values,
+            "guide_seq": guide.values,
+            "target_seq": target.values,
+            "label": 1,
+            "chrom": normalized_chrom.values,
+            "pos": work["Start"].astype("int64").values,
+            "strand": work["Strand"].astype(str).str.strip().values,
+            "mismatches": observed_mismatches(guide, target).astype("int16"),
+            "bulge_type": bulge.values,
+            "source_assay": "CIRCLE-Seq",
+        }
+    )
+    # The same aligned pair can appear at several coordinates; the contract
+    # forbids duplicates because they leak between splits.
+    rows = rows.drop_duplicates(subset=["guide_seq", "target_seq"], keep="first")
+    rows = rows.reset_index(drop=True)
+    rows["record_id"] = [f"CS-{index:06d}" for index in range(len(rows))]
+    return rows[list(REQUIRED_COLUMNS)]
+
+
+@dataclass(frozen=True)
+class NegativePolicy:
+    """How to derive label-0 examples from a positives-only source (T-105).
+
+    ``cross_guide`` pairs a guide with a mutated off-target sequence of another
+    guide and keeps the donor coordinates; ``shuffle`` permutes the bases of a
+    positive and keeps its coordinates. Both are *derived* negatives: label 0
+    means "not detected as cleaved", not "proven non-cleavable".
+
+    Donors and sources whose target is not exactly 20 ungapped bases are
+    excluded: a longer aligned target cannot align to a 20-nt guide, and
+    inventing or deleting a base would fabricate sequence. Bulges are therefore
+    never inherited by a negative.
+    """
+
+    strategy: str = "cross_guide"
+    ratio: float = 1.0
+    seed: int = 0
+    mutations: int = 2
+
+    def __post_init__(self) -> None:
+        if self.strategy not in {"cross_guide", "shuffle"}:
+            raise ValueError("strategy debe ser 'cross_guide' o 'shuffle'")
+        if not 0.0 < self.ratio <= 10.0:
+            raise ValueError("ratio debe estar en (0, 10]")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or self.seed < 0:
+            raise ValueError("seed debe ser un entero mayor o igual que 0")
+        if self.mutations < 0:
+            raise ValueError("mutations no puede ser negativo")
+
+
+def generate_negatives(positives: pd.DataFrame, policy: NegativePolicy) -> pd.DataFrame:
+    """Return derived negatives with the same contract as the positives."""
+
+    if positives.empty:
+        raise ValueError("positives no puede estar vacío")
+    missing = sorted(set(REQUIRED_COLUMNS) - set(positives.columns))
+    if missing:
+        raise ValueError(f"Faltan columnas: {missing}")
+    guide_keys = positives["guide_seq"].map(_guide_key)
+    if policy.strategy == "cross_guide" and guide_keys.nunique() < 2:
+        raise ValueError(
+            "La estrategia cross_guide requiere al menos dos secuencias de guía distintas"
+        )
+
+    rng = np.random.default_rng(policy.seed)
+    compatible = _compatible_target(positives["target_seq"])
+    rows: list[dict[str, object]] = []
+    for guide_id in sorted(positives["guide_id"].unique()):
+        group = positives[positives["guide_id"] == guide_id]
+        guide_seq = _clean_guide(str(group["guide_seq"].iloc[0]))
+        recipient_key = _guide_key(guide_seq)
+        target_count = max(1, round(policy.ratio * len(group)))
+
+        if policy.strategy == "cross_guide":
+            pool = positives[(guide_keys != recipient_key) & compatible]
+            if pool.empty:
+                raise ValueError(
+                    f"No hay donantes sin gap para la guía {guide_id}; "
+                    "no se pueden derivar negativos"
+                )
+            donors = pool.iloc[rng.integers(0, len(pool), size=target_count)]
+            for _, donor in donors.iterrows():
+                target = _mutate(str(donor["target_seq"]), policy.mutations, rng)
+                rows.append(
+                    _negative_row(
+                        guide_id=str(guide_id),
+                        guide_seq=guide_seq,
+                        target_seq=target,
+                        chrom=str(donor["chrom"]),
+                        pos=int(donor["pos"]),
+                        strand=str(donor["strand"]),
+                    )
+                )
+        else:
+            eligible = group[_compatible_target(group["target_seq"])]
+            if eligible.empty:
+                continue
+            sources = eligible.iloc[rng.integers(0, len(eligible), size=target_count)]
+            for _, source in sources.iterrows():
+                rows.append(
+                    _negative_row(
+                        guide_id=str(guide_id),
+                        guide_seq=guide_seq,
+                        target_seq=_shuffle(str(source["target_seq"]), rng),
+                        chrom=str(source["chrom"]),
+                        pos=int(source["pos"]),
+                        strand=str(source["strand"]),
+                    )
+                )
+
+    frame = pd.DataFrame(rows)
+    positive_pairs = set(map(tuple, positives[["guide_seq", "target_seq"]].to_numpy()))
+    keep = [
+        (row.guide_seq, row.target_seq) not in positive_pairs
+        for row in frame.itertuples(index=False)
+    ]
+    frame = frame[keep]
+    frame = frame.drop_duplicates(subset=["guide_seq", "target_seq"], keep="first")
+    frame = frame.reset_index(drop=True)
+    frame["record_id"] = [
+        _negative_record_id(str(guide), str(target))
+        for guide, target in zip(frame["guide_seq"], frame["target_seq"], strict=True)
+    ]
+    frame["mismatches"] = observed_mismatches(frame["guide_seq"], frame["target_seq"]).astype(
+        "int16"
+    )
+    return frame[list(REQUIRED_COLUMNS)]
+
+
+def build_labeled_dataset(frame: pd.DataFrame, policy: NegativePolicy) -> pd.DataFrame:
+    """Add derived negatives to a frame, deriving them only from its positives.
+
+    Existing rows (including real or previously derived negatives) are kept:
+    the source table may already carry a label-0 class, and a donor that is
+    itself a negative would make the derivation meaningless.
+    """
+
+    validated = validate_circle_seq(frame)
+    positives = validated[validated["label"] == 1].reset_index(drop=True)
+    negatives = generate_negatives(positives, policy)
+    combined = pd.concat([validated, negatives], ignore_index=True)
+    combined = combined.drop_duplicates(subset=["guide_seq", "target_seq"], keep="first")
+    return validate_circle_seq(combined)
+
+
+def _negative_row(
+    *,
+    guide_id: str,
+    guide_seq: str,
+    target_seq: str,
+    chrom: str,
+    pos: int,
+    strand: str,
+) -> dict[str, object]:
+    return {
+        "record_id": "",
+        "guide_id": guide_id,
+        "guide_seq": guide_seq,
+        "target_seq": target_seq,
+        "label": 0,
+        "chrom": chrom,
+        "pos": pos,
+        "strand": strand,
+        "mismatches": 0,
+        "bulge_type": "DNA" if "-" in target_seq else "none",
+        "source_assay": "CIRCLE-Seq",
+    }
+
+
+def _compatible_target(target: pd.Series) -> pd.Series:
+    """Rows whose target is exactly 20 ungapped bases, so a 20-nt guide aligns."""
+
+    return ~target.str.contains("-", regex=False) & (target.str.len() == 20)
+
+
+def _guide_key(sequence: str) -> str:
+    """Identity of a guide regardless of its alignment gaps or ``guide_id``."""
+
+    return sequence.replace("-", "").upper()
+
+
+def _negative_record_id(guide_seq: str, target_seq: str) -> str:
+    """Content-addressed id: the same pair always gets the same id.
+
+    Partition-local counters (``NEG-000000``) collide across splits, so the
+    identity is derived from the pair itself. A repeated pair across
+    partitions is a leak and is rejected by the split contract.
+    """
+
+    digest = hashlib.sha256(f"{guide_seq}\x1f{target_seq}".encode()).hexdigest()
+    return f"NEG-{digest[:16]}"
+
+
+def _clean_guide(sequence: str) -> str:
+    cleaned = sequence.replace("-", "").upper()
+    if len(cleaned) != 20:
+        raise ValueError(f"La guía debe tener 20 bases sin gaps: {len(cleaned)}")
+    return cleaned
+
+
+def _mutate(target: str, mutations: int, rng: np.random.Generator) -> str:
+    bases = list(target.upper())
+    positions = [index for index, base in enumerate(bases) if base in "ACGT"]
+    if mutations == 0 or not positions:
+        return "".join(bases)
+    chosen = rng.choice(positions, size=min(mutations, len(positions)), replace=False)
+    for position in chosen:
+        alternatives = [base for base in "ACGT" if base != bases[position]]
+        bases[position] = alternatives[int(rng.integers(0, len(alternatives)))]
+    return "".join(bases)
+
+
+def _shuffle(target: str, rng: np.random.Generator) -> str:
+    bases = list(target.upper())
+    positions = [index for index, base in enumerate(bases) if base in "ACGT"]
+    values = [bases[index] for index in positions]
+    permuted = rng.permutation(values)
+    for index, value in zip(positions, permuted, strict=True):
+        bases[index] = str(value)
+    return "".join(bases)
