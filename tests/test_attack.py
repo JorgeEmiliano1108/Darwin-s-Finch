@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,12 @@ import torch
 
 from darwin_ann.attack import (
     AttackContext,
+    adversarial_input_ids,
     attack_cache_key,
+    free_adversarial_tokens,
     l0_budget,
     run_attack,
+    run_discrete_attack,
     run_fgsm_attack,
     run_pgd_attack,
 )
@@ -255,3 +259,193 @@ def test_run_attack_rejects_invalid_configurations(tmp_path: Path) -> None:
         run_attack(loader, context, attack="fgsm", epsilon=1.5, iterations=1, seed=1)
     with pytest.raises(ValueError, match="iterations"):
         run_pgd_attack(loader, context, epsilon=0.1, iterations=0, seed=1)
+
+
+def test_adversarial_input_ids_respects_the_l0_budget_and_specials() -> None:
+    tokenizer = CharTokenizer()
+    batch = _loader(tokenizer)[0]
+    model = build_c0(ModelConfig(use_mock=True))
+    token_space = token_space_for(tokenizer)
+
+    perturbed = adversarial_input_ids(
+        model,
+        batch["input_ids"],
+        batch["attention_mask"],
+        batch["labels"],
+        token_space,
+        attack="fgsm",
+        epsilon=0.1,
+        device="cpu",
+    )
+
+    assert perturbed.shape == batch["input_ids"].shape
+    eligible = batch["attention_mask"].sum(dim=1)
+    budget = torch.floor(0.1 * eligible).clamp(min=1).long()
+    changed = (perturbed != batch["input_ids"]).sum(dim=1)
+    assert (changed <= budget).all()
+    padding = batch["input_ids"] == token_space.pad_token_id
+    assert torch.equal(perturbed[padding], batch["input_ids"][padding])
+    non_candidates = ~torch.isin(batch["input_ids"], torch.tensor(token_space.candidate_ids))
+    assert torch.equal(perturbed[non_candidates], batch["input_ids"][non_candidates])
+
+
+def test_adversarial_input_ids_is_deterministic_and_supports_pgd() -> None:
+    tokenizer = CharTokenizer()
+    batch = _loader(tokenizer)[0]
+    model = build_c0(ModelConfig(use_mock=True))
+    token_space = token_space_for(tokenizer)
+
+    first = adversarial_input_ids(
+        model,
+        batch["input_ids"],
+        batch["attention_mask"],
+        batch["labels"],
+        token_space,
+        attack="pgd",
+        epsilon=0.05,
+        iterations=2,
+        device="cpu",
+    )
+    second = adversarial_input_ids(
+        model,
+        batch["input_ids"],
+        batch["attention_mask"],
+        batch["labels"],
+        token_space,
+        attack="pgd",
+        epsilon=0.05,
+        iterations=2,
+        device="cpu",
+    )
+
+    assert torch.equal(first, second)
+
+
+def test_adversarial_input_ids_rejects_invalid_settings() -> None:
+    tokenizer = CharTokenizer()
+    batch = _loader(tokenizer)[0]
+    model = build_c0(ModelConfig(use_mock=True))
+    token_space = token_space_for(tokenizer)
+
+    with pytest.raises(ValueError, match="fgsm"):
+        adversarial_input_ids(
+            model,
+            batch["input_ids"],
+            batch["attention_mask"],
+            batch["labels"],
+            token_space,
+            attack="fgsm",
+            epsilon=0.1,
+            iterations=2,
+        )
+    with pytest.raises(ValueError, match="attention_mask"):
+        adversarial_input_ids(
+            model,
+            batch["input_ids"],
+            batch["attention_mask"][:, :-1],
+            batch["labels"],
+            token_space,
+            epsilon=0.1,
+        )
+
+
+def test_free_adversarial_tokens_is_a_bounded_deterministic_trajectory() -> None:
+    tokenizer = CharTokenizer()
+    batch = _loader(tokenizer)[0]
+    model = build_c0(ModelConfig(use_mock=True))
+    token_space = token_space_for(tokenizer)
+
+    first = free_adversarial_tokens(
+        model,
+        batch["input_ids"],
+        batch["attention_mask"],
+        batch["labels"],
+        token_space,
+        epsilon=0.1,
+        steps=3,
+        seed=5,
+        device="cpu",
+    )
+    second = free_adversarial_tokens(
+        model,
+        batch["input_ids"],
+        batch["attention_mask"],
+        batch["labels"],
+        token_space,
+        epsilon=0.1,
+        steps=3,
+        seed=5,
+        device="cpu",
+    )
+
+    assert 1 <= len(first) <= 3
+    assert len(first) == len(second)
+    eligible = batch["attention_mask"].sum(dim=1)
+    budget = torch.floor(0.1 * eligible).clamp(min=1).long()
+    for step in first:
+        changed = (step != batch["input_ids"]).sum(dim=1)
+        assert (changed <= budget).all()
+        non_candidates = ~torch.isin(batch["input_ids"], torch.tensor(token_space.candidate_ids))
+        assert torch.equal(step[non_candidates], batch["input_ids"][non_candidates])
+    for left, right in zip(first, second, strict=True):
+        assert torch.equal(left, right)
+
+
+def test_free_adversarial_tokens_requires_two_steps() -> None:
+    tokenizer = CharTokenizer()
+    batch = _loader(tokenizer)[0]
+    model = build_c0(ModelConfig(use_mock=True))
+
+    with pytest.raises(ValueError, match="steps"):
+        free_adversarial_tokens(
+            model,
+            batch["input_ids"],
+            batch["attention_mask"],
+            batch["labels"],
+            token_space_for(tokenizer),
+            epsilon=0.1,
+            steps=1,
+        )
+
+
+def test_discrete_attack_keeps_protected_positions(tmp_path: Path) -> None:
+    tokenizer = CharTokenizer()
+    loader = _loader(tokenizer)
+    context = replace(_context(tmp_path), protected_positions=(1, 2))
+
+    result = run_discrete_attack(loader, context, epsilon=0.2, seed=1)
+
+    for position in (1, 2):
+        assert torch.equal(result.adv_input_ids[:, position], result.clean_input_ids[:, position])
+
+
+def test_discrete_attack_cache_key_covers_protected_positions(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+
+    base = attack_cache_key(context, attack="discrete", epsilon=0.1, iterations=1, seed=1)
+    protected = attack_cache_key(
+        replace(context, protected_positions=(1,)),
+        attack="discrete",
+        epsilon=0.1,
+        iterations=1,
+        seed=1,
+    )
+
+    assert base != protected
+
+
+def test_attack_context_validates_protected_positions(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+
+    with pytest.raises(ValueError, match="duplicados"):
+        replace(context, protected_positions=(1, 1))
+    with pytest.raises(ValueError, match="fuera de rango"):
+        replace(context, protected_positions=(999,))
+
+
+def test_discrete_attack_rejects_multiple_iterations(tmp_path: Path) -> None:
+    loader = _loader(CharTokenizer())
+    context = _context(tmp_path)
+
+    with pytest.raises(ValueError, match="discrete"):
+        run_attack(loader, context, attack="discrete", epsilon=0.1, iterations=2, seed=1)

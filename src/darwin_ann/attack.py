@@ -32,7 +32,7 @@ from darwin_ann.device import resolve_device
 from darwin_ann.tokenization import TokenSpace
 
 CACHE_SCHEMA_VERSION = 1
-ALLOWED_ATTACKS = frozenset({"fgsm", "pgd"})
+ALLOWED_ATTACKS = frozenset({"fgsm", "pgd", "discrete"})
 
 
 @dataclass(frozen=True)
@@ -57,9 +57,11 @@ class AttackContext:
     split_name: str = "test"
     device: str = "auto"
     results_dir: Path = Path("results/adversarial")
+    protected_positions: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "results_dir", Path(self.results_dir))
+        object.__setattr__(self, "protected_positions", tuple(self.protected_positions))
         if not self.model_hash:
             raise ValueError("model_hash no puede estar vacío")
         if not self.split_hash:
@@ -77,6 +79,16 @@ class AttackContext:
             raise ValueError("token_space necesita al menos dos ids candidatos")
         if len(candidates) != len(set(candidates)):
             raise ValueError("token_space.candidate_ids debe ser único")
+        if len(set(self.protected_positions)) != len(self.protected_positions):
+            raise ValueError("protected_positions no admite duplicados")
+        for position in self.protected_positions:
+            if isinstance(position, bool) or not isinstance(position, int):
+                raise ValueError("protected_positions debe contener enteros")
+            if not 0 <= position < self.max_length:
+                raise ValueError(
+                    f"protected_positions fuera de rango: {position} "
+                    f"no está en [0, {self.max_length})"
+                )
 
 
 @dataclass(frozen=True)
@@ -289,22 +301,23 @@ def attack_cache_key(
     """Return the content-addressed key for one attack configuration."""
 
     _validate_attack(attack, epsilon, iterations, seed)
-    return sha256_json(
-        {
-            "schema_version": CACHE_SCHEMA_VERSION,
-            "model_hash": context.model_hash,
-            "model_id": context.model_id,
-            "model_revision": context.model_revision,
-            "token_space": context.token_space.identity,
-            "max_length": context.max_length,
-            "split_name": context.split_name,
-            "split_hash": context.split_hash,
-            "attack": attack,
-            "epsilon": float(epsilon),
-            "iterations": int(iterations),
-            "seed": int(seed),
-        }
-    )
+    payload: dict[str, Any] = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "model_hash": context.model_hash,
+        "model_id": context.model_id,
+        "model_revision": context.model_revision,
+        "token_space": context.token_space.identity,
+        "max_length": context.max_length,
+        "split_name": context.split_name,
+        "split_hash": context.split_hash,
+        "attack": attack,
+        "epsilon": float(epsilon),
+        "iterations": int(iterations),
+        "seed": int(seed),
+    }
+    if context.protected_positions:
+        payload["protected_positions"] = list(context.protected_positions)
+    return sha256_json(payload)
 
 
 def run_fgsm_attack(
@@ -342,6 +355,25 @@ def run_pgd_attack(
         attack="pgd",
         epsilon=epsilon,
         iterations=iterations,
+        seed=seed,
+    )
+
+
+def run_discrete_attack(
+    loader: Any,
+    context: AttackContext,
+    *,
+    epsilon: float,
+    seed: int,
+) -> AttackResult:
+    """Run the feasible discrete attack: one step, protected positions fixed."""
+
+    return run_attack(
+        loader,
+        context,
+        attack="discrete",
+        epsilon=epsilon,
+        iterations=1,
         seed=seed,
     )
 
@@ -409,6 +441,179 @@ def run_attack(
     )
 
 
+def adversarial_input_ids(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    token_space: TokenSpace,
+    *,
+    attack: str = "fgsm",
+    epsilon: float,
+    iterations: int = 1,
+    device: str | torch.device = "auto",
+) -> torch.Tensor:
+    """Return L0-bounded adversarial token ids for one training batch.
+
+    Unlike :class:`AttackContext`, this primitive is split-agnostic: it exists
+    for adversarial training on the train loader and never writes a cache.
+    """
+
+    _validate_attack(attack, epsilon, iterations, 0)
+    if input_ids.dim() != 2:
+        raise ValueError("input_ids debe tener forma (batch, length)")
+    if attention_mask.shape != input_ids.shape:
+        raise ValueError("attention_mask debe tener la forma de input_ids")
+    if labels.numel() != input_ids.size(0):
+        raise ValueError("labels debe tener un valor por ejemplo")
+
+    resolved = resolve_device(device)
+    model.to(resolved)
+    was_training = model.training
+    model.eval()
+    embedding = _embedding_layer(model)
+    candidate_ids = tuple(int(value) for value in token_space.candidate_ids)
+    if max(candidate_ids) >= embedding.num_embeddings:
+        raise ValueError(
+            "token_space.candidate_ids contiene ids fuera del embedding del modelo: "
+            f"max={max(candidate_ids)} >= {embedding.num_embeddings}"
+        )
+    candidate_tensor = torch.tensor(candidate_ids, dtype=torch.long, device=resolved)
+
+    clean_ids = input_ids.to(resolved)
+    mask = attention_mask.to(resolved)
+    targets = labels.to(resolved)
+    try:
+        with torch.enable_grad():
+            if attack == "fgsm":
+                _, scores, eligible = _gradient_scores(
+                    model,
+                    embedding,
+                    clean_ids,
+                    mask,
+                    targets,
+                    token_space,
+                    candidate_tensor,
+                    resolved,
+                )
+                perturbed, _ = _select_edits(
+                    clean_ids,
+                    scores,
+                    eligible,
+                    epsilon,
+                    candidate_tensor,
+                )
+            else:
+                perturbed = _pgd_edits(
+                    model,
+                    embedding,
+                    clean_ids,
+                    mask,
+                    targets,
+                    token_space,
+                    candidate_tensor,
+                    epsilon,
+                    iterations,
+                    resolved,
+                )
+    finally:
+        model.train(was_training)
+    return perturbed.detach().cpu()
+
+
+def free_adversarial_tokens(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    token_space: TokenSpace,
+    *,
+    epsilon: float,
+    steps: int = 3,
+    seed: int = 0,
+    device: str | torch.device = "auto",
+) -> tuple[torch.Tensor, ...]:
+    """Return a free multi-step L0 ascent for FreeLB-style training.
+
+    The ascent starts from a random L0-bounded perturbation and projects back
+    to the clean sequence after every step. The returned trajectory feeds the
+    averaged-loss objective; it is a token-space adaptation of FreeLB, not a
+    literal reimplementation of its embedding-space KL objective.
+    """
+
+    _validate_attack("pgd", epsilon, steps, seed)
+    if steps < 2:
+        raise ValueError("steps debe ser al menos 2")
+    if input_ids.dim() != 2:
+        raise ValueError("input_ids debe tener forma (batch, length)")
+    if attention_mask.shape != input_ids.shape:
+        raise ValueError("attention_mask debe tener la forma de input_ids")
+    if labels.numel() != input_ids.size(0):
+        raise ValueError("labels debe tener un valor por ejemplo")
+
+    resolved = resolve_device(device)
+    model.to(resolved)
+    was_training = model.training
+    model.eval()
+    embedding = _embedding_layer(model)
+    candidate_ids = tuple(int(value) for value in token_space.candidate_ids)
+    if max(candidate_ids) >= embedding.num_embeddings:
+        raise ValueError(
+            "token_space.candidate_ids contiene ids fuera del embedding del modelo: "
+            f"max={max(candidate_ids)} >= {embedding.num_embeddings}"
+        )
+    candidate_tensor = torch.tensor(candidate_ids, dtype=torch.long, device=resolved)
+
+    clean_ids = input_ids.to(resolved)
+    mask = attention_mask.to(resolved)
+    targets = labels.to(resolved)
+    generator = torch.Generator().manual_seed(seed)
+    adversarial = clean_ids.clone()
+    eligible = mask.bool() & torch.isin(clean_ids, candidate_tensor)
+    for row in range(adversarial.size(0)):
+        positions = torch.nonzero(eligible[row], as_tuple=False).flatten()
+        if positions.numel() == 0:
+            continue
+        budget = l0_budget(epsilon, int(positions.numel()))
+        chosen = positions[torch.randperm(positions.numel(), generator=generator)[:budget]]
+        for position in chosen.tolist():
+            alternatives = [
+                value for value in candidate_ids if value != int(adversarial[row, position])
+            ]
+            pick = int(torch.randint(0, len(alternatives), (1,), generator=generator))
+            adversarial[row, position] = alternatives[pick]
+
+    trajectory: list[torch.Tensor] = []
+    try:
+        with torch.enable_grad():
+            for _ in range(steps):
+                _, scores, current_eligible = _gradient_scores(
+                    model,
+                    embedding,
+                    adversarial,
+                    mask,
+                    targets,
+                    token_space,
+                    candidate_tensor,
+                    resolved,
+                )
+                edits, selected = _select_edits(
+                    adversarial,
+                    scores,
+                    current_eligible,
+                    epsilon,
+                    candidate_tensor,
+                )
+                proposal = torch.where(selected, edits, clean_ids)
+                trajectory.append(proposal.detach().cpu())
+                if torch.equal(proposal, adversarial):
+                    break
+                adversarial = proposal
+    finally:
+        model.train(was_training)
+    return tuple(trajectory)
+
+
 def _validate_attack(attack: str, epsilon: float, iterations: int, seed: int) -> None:
     if attack not in ALLOWED_ATTACKS:
         raise ValueError(f"attack debe ser uno de {sorted(ALLOWED_ATTACKS)}")
@@ -420,6 +625,8 @@ def _validate_attack(attack: str, epsilon: float, iterations: int, seed: int) ->
         raise ValueError("seed debe ser >= 0")
     if attack == "fgsm" and int(iterations) != 1:
         raise ValueError("fgsm solo admite iterations=1")
+    if attack == "discrete" and int(iterations) != 1:
+        raise ValueError("discrete solo admite iterations=1")
 
 
 def _compute(
@@ -464,7 +671,7 @@ def _compute(
                 if input_ids.dim() != 2:
                     raise ValueError("input_ids debe tener forma (batch, length)")
 
-                if attack == "fgsm":
+                if attack in {"fgsm", "discrete"}:
                     clean_logits, scores, eligible = _gradient_scores(
                         model,
                         embedding,
@@ -475,6 +682,14 @@ def _compute(
                         candidate_tensor,
                         device,
                     )
+                    if attack == "discrete" and context.protected_positions:
+                        protected = torch.tensor(
+                            context.protected_positions, dtype=torch.long, device=device
+                        )
+                        eligible = eligible.clone()
+                        eligible[:, protected] = False
+                        scores = scores.clone()
+                        scores[:, protected, :] = float("-inf")
                     adv_input_ids, _ = _select_edits(
                         input_ids,
                         scores,
