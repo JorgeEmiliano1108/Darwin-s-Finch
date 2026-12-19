@@ -1,0 +1,259 @@
+"""Contract tests for the multi-seed runner (T-404)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from darwin_ann.config import load_config
+from darwin_ann.runner import (
+    BudgetExceededError,
+    TrialRecord,
+    TrialSpec,
+    aggregate_records,
+    build_trial_matrix,
+    load_trial_metrics,
+    run_matrix,
+    trial_config_payload,
+)
+
+
+def test_build_trial_matrix_is_the_sorted_cartesian_product() -> None:
+    specs = build_trial_matrix(["C1", "C0"], [2, 1], [0])
+
+    assert [spec.trial_id for spec in specs] == [
+        "C0-S01-F00",
+        "C0-S02-F00",
+        "C1-S01-F00",
+        "C1-S02-F00",
+    ]
+    assert len(specs) == 4
+
+
+def test_build_trial_matrix_rejects_duplicates_and_empty_inputs() -> None:
+    with pytest.raises(ValueError, match="duplicados"):
+        build_trial_matrix(["C0", "C0"], [1], [0])
+    with pytest.raises(ValueError, match="seed"):
+        build_trial_matrix(["C0"], [], [0])
+    with pytest.raises(ValueError, match="condition inválida"):
+        build_trial_matrix(["C 0"], [1], [0])
+
+
+def test_trial_spec_validates_values() -> None:
+    with pytest.raises(ValueError, match="seed"):
+        TrialSpec("C0", -1, 0)
+    with pytest.raises(ValueError, match="condition"):
+        TrialSpec("", 0, 0)
+    with pytest.raises(ValueError, match="fold"):
+        TrialSpec("C0", 0, -1)
+
+
+def test_trial_record_rejects_invalid_metrics() -> None:
+    spec = TrialSpec("C0", 1, 0)
+    with pytest.raises(ValueError, match="metrics"):
+        TrialRecord(spec, {}, 1.0)
+    with pytest.raises(ValueError, match="finita"):
+        TrialRecord(spec, {"auc": float("nan")}, 1.0)
+    with pytest.raises(ValueError, match="elapsed"):
+        TrialRecord(spec, {"auc": 0.5}, -1.0)
+
+
+def test_trial_record_reports_gpu_hours() -> None:
+    record = TrialRecord(TrialSpec("C0", 1, 0), {"auc": 0.5}, 3600.0)
+
+    assert record.gpu_hours == pytest.approx(1.0)
+    assert record.to_dict()["gpu_hours"] == pytest.approx(1.0)
+
+
+def test_run_matrix_executes_writes_and_aggregates(tmp_path: Path) -> None:
+    specs = build_trial_matrix(["C0", "C1"], [1, 2], [0])
+    times = iter([0.0, 1800.0, 1800.0, 3600.0, 3600.0, 5400.0, 5400.0, 7200.0])
+
+    def execute(spec: TrialSpec) -> dict[str, float]:
+        return {"clean_auc": 0.8 if spec.condition == "C1" else 0.7, "asr": 0.1}
+
+    records = run_matrix(specs, execute, output_dir=tmp_path, clock=lambda: next(times))
+
+    assert len(records) == 4
+    for spec in specs:
+        payload = json.loads(
+            (tmp_path / "trials" / f"{spec.trial_id}.json").read_text(encoding="utf-8")
+        )
+        assert payload["condition"] == spec.condition
+        assert payload["trial_id"] == spec.trial_id
+
+    summary = json.loads((tmp_path / "aggregates.json").read_text(encoding="utf-8"))
+    assert summary["n_trials"] == 4
+    assert summary["total_gpu_hours"] == pytest.approx(2.0)
+    assert len(summary["aggregates"]) == 4  # 2 condiciones x 2 métricas
+
+
+def test_run_matrix_enforces_the_budget_and_keeps_evidence(tmp_path: Path) -> None:
+    specs = build_trial_matrix(["C0"], [1, 2], [0])
+    times = iter([0.0, 3600.0, 3600.0, 7200.0])
+
+    with pytest.raises(BudgetExceededError):
+        run_matrix(
+            specs,
+            lambda _: {"auc": 0.5},
+            output_dir=tmp_path,
+            budget_gpu_hours=1.5,
+            clock=lambda: next(times),
+        )
+
+    assert (tmp_path / "trials" / "C0-S01-F00.json").exists()
+    assert (tmp_path / "trials" / "C0-S02-F00.json").exists()
+    assert not (tmp_path / "aggregates.json").exists()
+
+
+def test_run_matrix_rejects_duplicate_trials(tmp_path: Path) -> None:
+    spec = TrialSpec("C0", 1, 0)
+
+    with pytest.raises(ValueError, match="duplicados"):
+        run_matrix([spec, spec], lambda _: {"auc": 0.5}, output_dir=tmp_path)
+
+
+def test_run_matrix_rejects_an_empty_matrix(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="specs"):
+        run_matrix([], lambda _: {"auc": 0.5}, output_dir=tmp_path)
+
+
+def test_aggregate_records_reports_mean_std_ci_and_cost() -> None:
+    records = [
+        TrialRecord(TrialSpec("C0", seed, 0), {"auc": value}, 3600.0)
+        for seed, value in enumerate([0.5, 0.6, 0.7])
+    ]
+
+    results = aggregate_records(records, seed=0)
+
+    assert len(results) == 1
+    auc = results[0]
+    assert auc.condition == "C0"
+    assert auc.metric == "auc"
+    assert auc.n == 3
+    assert auc.mean == pytest.approx(0.6)
+    # A single fold is a single independent unit: no between-fold spread exists.
+    assert auc.std == pytest.approx(0.0)
+    assert auc.ci == (pytest.approx(0.6), pytest.approx(0.6))
+    assert auc.n_folds == 1
+    assert auc.unit == "fold"
+    assert auc.total_gpu_hours == pytest.approx(3.0)
+
+
+def test_aggregate_records_uses_folds_as_the_independent_unit() -> None:
+    records = [
+        TrialRecord(TrialSpec("C0", seed, 0), {"auc": value}, 60.0)
+        for seed, value in enumerate([0.50, 0.51, 0.52])
+    ] + [
+        TrialRecord(TrialSpec("C0", seed, 1), {"auc": value}, 60.0)
+        for seed, value in enumerate([0.90, 0.91, 0.92])
+    ]
+
+    auc = aggregate_records(records, seed=0)[0]
+
+    assert auc.n == 6
+    assert auc.n_folds == 2
+    assert auc.mean == pytest.approx((0.51 + 0.91) / 2)
+    assert auc.std == pytest.approx(0.2 * 2**0.5, rel=1e-6)
+    # Record-level resampling would stay near 0.71; folds span both means.
+    assert auc.ci[1] - auc.ci[0] > 0.3
+
+
+def test_aggregate_records_is_deterministic() -> None:
+    records = [
+        TrialRecord(TrialSpec("C0", seed, fold), {"auc": value}, 60.0)
+        for fold in range(2)
+        for seed, value in enumerate([0.5, 0.6, 0.7, 0.8])
+    ]
+
+    assert aggregate_records(records, seed=3) == aggregate_records(records, seed=3)
+
+
+def test_aggregate_records_rejects_empty_input() -> None:
+    with pytest.raises(ValueError, match="records"):
+        aggregate_records([])
+
+
+def test_trial_config_payload_is_reloadable(tmp_path: Path) -> None:
+    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml")
+
+    payload = trial_config_payload(
+        app,
+        exp_id="EXP-TRIAL-001",
+        seed=7,
+        splits_dir="data/splits_mock/folds/fold_0",
+    )
+    path = tmp_path / "trial.yaml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=True), encoding="utf-8")
+    reloaded = load_config(path)
+
+    assert reloaded.exp_id == "EXP-TRIAL-001"
+    assert reloaded.seed == reloaded.data.seed == reloaded.training.seed == 7
+    assert reloaded.training.exp_id == "EXP-TRIAL-001"
+    assert reloaded.data.splits_dir == Path("data/splits_mock/folds/fold_0")
+
+
+def test_trial_config_payload_rejects_a_negative_seed() -> None:
+    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml")
+
+    with pytest.raises(ValueError, match="seed"):
+        trial_config_payload(app, exp_id="EXP-TRIAL-001", seed=-1)
+
+
+def _write_run(
+    directory: Path,
+    *,
+    exp_id: str = "EXP-TRIAL-001",
+    splits_dir: str = "data/splits_mock/folds/fold_0",
+    status: str = "success",
+    metrics: dict[str, object] | None = None,
+) -> Path:
+    run = directory / exp_id
+    run.mkdir(parents=True)
+    manifest = {
+        "schema_version": 1,
+        "exp_id": exp_id,
+        "status": status,
+        "data": {"splits_dir": splits_dir},
+    }
+    (run / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (run / "metrics.json").write_text(
+        json.dumps(metrics if metrics is not None else {"auc": 0.75, "accuracy": 0.8}),
+        encoding="utf-8",
+    )
+    return run
+
+
+def test_load_trial_metrics_accepts_a_verified_trial(tmp_path: Path) -> None:
+    run = _write_run(tmp_path)
+
+    metrics = load_trial_metrics(
+        run, exp_id="EXP-TRIAL-001", splits_dir="data/splits_mock/folds/fold_0"
+    )
+
+    assert metrics == {"auc": 0.75, "accuracy": 0.8}
+
+
+def test_load_trial_metrics_is_fail_closed(tmp_path: Path) -> None:
+    run = _write_run(tmp_path)
+
+    with pytest.raises(ValueError, match="exp_id"):
+        load_trial_metrics(run, exp_id="EXP-OTHER")
+    with pytest.raises(ValueError, match="split"):
+        load_trial_metrics(run, exp_id="EXP-TRIAL-001", splits_dir="data/splits_mock/folds/fold_1")
+
+    bad_metrics = _write_run(tmp_path / "bad", metrics={"auc": "alto"})
+    with pytest.raises(ValueError, match="no es numérica"):
+        load_trial_metrics(bad_metrics, exp_id="EXP-TRIAL-001")
+
+    failed = _write_run(tmp_path / "failed", status="failed")
+    with pytest.raises(ValueError, match=r"exitoso|status"):
+        load_trial_metrics(failed, exp_id="EXP-TRIAL-001")
+
+    missing = tmp_path / "missing"
+    missing.mkdir()
+    with pytest.raises(ValueError, match=r"manifiesto|No existe"):
+        load_trial_metrics(missing, exp_id="EXP-TRIAL-001")
