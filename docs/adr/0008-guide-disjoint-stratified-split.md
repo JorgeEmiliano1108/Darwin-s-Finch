@@ -1,5 +1,12 @@
 # Guide-disjoint stratified splits with tolerance
 
+## Status
+
+Superseded by ADR-0017 (grouped splits by homology and chromosome) and ADR-0021
+(split integrity) on 2026-12-19. The tolerance described below is no longer the
+contract: ADR-0021 forbids widening it silently. This document is kept for
+historical context only.
+
 ## Context
 
 `ARCHITECTURE.md` promises 80/10/10 splits by record, stratified by `label`, with
