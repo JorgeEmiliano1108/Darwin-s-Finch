@@ -1,4 +1,4 @@
-# Seguridad — Darwin-ANN
+# Seguridad — Darwin-Finch
 
 Este documento describe el modelo de amenazas del pipeline y las mitigaciones
 que ya están implementadas. No sustituye a una auditoría externa.
@@ -61,6 +61,10 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
 - `uv audit --frozen` se ejecuta en CI en modo **informativo**
   (`continue-on-error: true`). Una vulnerabilidad nueva debe evaluarse y, si
   aplica, corregirse en una slice propia.
+- Estado del 2026-12-19: `filelock` se actualizó de 4.2.9 a 4.7.0 y se
+  regeneró `requirements.lock`; la auditoría pasó de 41 a **11 avisos**, todos
+  de `transformers` 4.x (documentados abajo). La lane `slow` de DNABERT-2 se
+  re-ejecutó después del cambio y pasó.
 - Dependabot propone actualizaciones semanales de Python/uv y de GitHub
   Actions.
 
@@ -81,11 +85,12 @@ modelo real.
 ## GitHub Actions
 
 Los workflows declaran `permissions: contents: read` y
-`persist-credentials: false`. Las acciones se referencian por etiqueta mayor
-(`@v4`, `@v6`) en lugar de por SHA de commit: resolver el SHA exacto requiere
-acceso a la API de GitHub, que no está disponible en el entorno de desarrollo
-actual. Es un riesgo residual documentado; Dependabot mantiene las etiquetas al
-día y el pinning por SHA queda como endurecimiento pendiente.
+`persist-credentials: false`. Las acciones se referencian por SHA de commit con
+un comentario de versión (`actions/checkout`, `astral-sh/setup-uv`,
+`actions/cache`), de modo que una etiqueta móvil no cambia el código ejecutado
+sin revisión. Dependabot mantiene los pins al día. `uv audit --frozen` sigue
+siendo informativo: una vulnerabilidad nueva se evalúa y, si aplica, se corrige
+en una slice propia.
 
 ## Reportar una vulnerabilidad
 

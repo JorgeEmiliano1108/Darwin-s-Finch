@@ -1,29 +1,27 @@
-# ARCHITECTURE.md — Darwin-ANN
+# ARCHITECTURE.md — Darwin-Finch
 
 ## 1. Stack Tecnológico
 
-### Versiones exactas (`requirements.lock`)
+### Versiones exactas (dependencias directas)
 
 ```text
 torch==2.15.0
 transformers==4.57.6
 tokenizers==0.22.2
-datasets==4.8.5
-accelerate==1.15.0
-peft==0.21.2
+huggingface-hub==0.36.2
 numpy==2.3.3
 pandas==2.3.3
-scipy==1.18.1
-scikit-learn==1.9.1
-PyYAML==6.0.3
-einops==0.8.2
-mlflow==3.17.2
-huggingface-hub==0.36.2
 pyarrow==25.0.1
+scikit-learn==1.9.1
+einops==0.8.2
+PyYAML==6.0.3
 pytest==9.2.0
 ruff==0.17.3
 uv==0.13.6
 ```
+
+`uv.lock` contiene la resolución completa (transitivas incluidas) y
+`requirements.lock` es el export con hashes para `pip`.
 
 | Componente | Versión | Uso |
 |---|---|---|
@@ -31,17 +29,12 @@ uv==0.13.6
 | torch | 2.15.0 | Entrenamiento, gradientes y ataques |
 | transformers | 4.57.6 | DNABERT-2 y código remoto |
 | tokenizers | 0.22.2 | Tokenizer BPE de DNABERT-2 |
-| datasets | 4.8.5 | Carga y cache de datos |
-| accelerate | 1.15.0 | Dispositivo, mixed precision |
-| peft | 0.21.2 | Adaptadores opcionales en recovery |
-| genoarmory | vendorizado (GitHub `efa462d`) | Ataques PGD y utilidades de evaluación |
+| genoarmory | vendorizado (GitHub `efa462d`) | Fuente vendorizada; el camino nativo no lo usa |
 | numpy | 2.3.3 | Álgebra numérica |
 | pandas | 2.3.3 | Contrato tabular CIRCLE-Seq |
 | scikit-learn | 1.9.1 | ROC-AUC y métricas |
-| scipy | 1.18.1 | Tests estadísticos |
 | PyYAML | 6.0.3 | Configuración de experimentos |
 | einops | 0.8.2 | Dependencia de DNABERT-2 |
-| mlflow | 3.17.2 | Registro de runs y artefactos |
 | huggingface-hub | 0.36.2 | Descarga de pesos con revisión fija |
 | pyarrow | 25.0.1 | Parquet |
 | pytest | 9.2.0 | Tests |
@@ -50,18 +43,13 @@ uv==0.13.6
 
 ### Restricciones de resolución
 
-La combinación anterior es la única que resuelve simultáneamente los pins de `transformers` y `datasets`:
+`transformers 4.57.6` exige `huggingface-hub >=0.34,<1.0` y
+`tokenizers >=0.22.0,<=0.23.0`; de ahí los pins `huggingface-hub 0.36.2` y
+`tokenizers 0.22.2`. `datasets`, `accelerate`, `peft`, `scipy` y `mlflow` no
+forman parte del conjunto directo: si una extensión futura los necesita, se
+añaden con su propio ADR y lock. `numpy==2.3.3` y `pandas==2.3.3` son la línea
+2.x validada con el resto del conjunto.
 
-```text
-transformers 4.57.6 → huggingface-hub >=0.34,<1.0, tokenizers >=0.22.0,<=0.23.0
-datasets 5.1.0     → huggingface-hub >=1.31,<3.0          (descartado)
-datasets 4.8.5     → huggingface-hub >=0.25,<2.0, pyarrow>=21
-mlflow 3.17.2      → pyarrow <26
-intersección       → huggingface-hub 0.36.2, tokenizers 0.22.2, pyarrow 25.0.1
-scipy 1.18.1       → numpy >=2.0,<2.8
-```
-
-`numpy==2.3.3` y `pandas==2.3.3` son la línea 2.x más reciente validada con `datasets 4.8.5`; `numpy 2.5.4` y `pandas 3.1.0` no tienen conflicto declarado, pero son posteriores al release de `datasets` y se evitan por precaución. `tokenizers 0.23.0` no existe como release final; por eso se fija `0.22.2`.
 
 `genoarmory` no se instala desde PyPI: el wheel `0.1.0` no expone el módulo importable. Se vendoriza `GenoArmory.py` desde el commit `efa462d93fda6cd8b473dd830ac50d969831662d` en `src/darwin_ann/vendor/genoarmory/`; ver ADR 0005.
 
@@ -97,7 +85,7 @@ DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. La atención 
 
 ## 2. Arquitectura de Módulos
 
-Los cinco módulos son módulos profundos: una interfaz pequeña expone el comportamiento completo y es la superficie de test. Ningún script de `scripts/` implementa lógica de dominio; solo orquesta.
+Los cinco módulos de dominio (Data, Model, Attack, Plasticity y Metrics) son módulos profundos: una interfaz pequeña expone el comportamiento completo y es la superficie de test. `evaluation.py` es un módulo puro compartido por Model y Training. Ningún script de `scripts/` implementa lógica de dominio; solo orquesta.
 
 ### 2.1 `Data`
 
@@ -108,7 +96,12 @@ def load_circle_seq(cfg: DataConfig) -> pd.DataFrame: ...
 
 def validate_circle_seq(df: pd.DataFrame) -> pd.DataFrame: ...
 
-def prepare_splits(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame]: ...
+def prepare_splits(
+    df: pd.DataFrame,
+    cfg: DataConfig,
+    *,
+    negatives: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+) -> dict[str, pd.DataFrame]: ...
 
 def load_splits(cfg: DataConfig) -> dict[str, pd.DataFrame]: ...
 
@@ -144,7 +137,7 @@ def build_dataloaders(
   `(guide_seq, target_seq)`.
 - Un gap en `target_seq` es un bulge DNA; un gap en `guide_seq` es un bulge RNA.
   `bulge_type` debe coincidir con el lado del gap (ADR-0006).
-- Los negativos deben estar presentes en el crudo o generarse en `01_prepare_data.py` con semilla registrada; nunca se generan dentro del entrenamiento.
+- Los negativos deben estar presentes en el crudo o derivarse con la política de `sources.py` (`build_labeled_dataset`) que `01_prepare_data.py` aplica **por partición** tras asignar guías, con semilla registrada; nunca se generan dentro del entrenamiento ni antes de partir (ADR-0020, ADR-0021).
 
 **Contrato de `prepare_splits` / `load_splits`**
 
@@ -152,9 +145,28 @@ def build_dataloaders(
   `manifest.json` con `write_once`.
 - Splits `train`, `val`, `test` con `guide_id` disjuntos; proporciones `80/10/10`
   por registro y por positivos, estratificadas por `label`.
-- Tolerancia `±3 pp`, ampliada a `1.5 × mayor cuota de una guía` cuando la
-  granularidad lo exige (ADR-0008).
+- Tolerancia `max(split_tolerance, mayor cuota de un grupo)`: los grupos son
+  indivisibles, así que esa es la cota siempre factible. Un grupo con ≥ 50 % de
+  los registros rechaza el holdout salvo `relaxed_split_tolerance` explícito; el
+  manifiesto registra `tolerance_mode` y `class_coverage_moves` (ADR-0021).
+- `detect_split_leaks` comprueba guías compartidas, pares duplicados, cromosomas
+  (si hay holdout), homología de guía y targets casi duplicados
+  (`target_identity`, por defecto 0.9), prefiltrados por 8-mers (ADR-0021).
+- El manifiesto separa `n_guides` (identificadores) de `n_unique_guide_seqs`
+  (unidades independientes reales: en el extracto Tsai, 19 vs 11).
+- Agrupación opcional (`homology_identity`, `holdout_chromosomes`): las guías se
+  unen por componente conexa si superan el umbral de identidad y, cuando se
+  solicita holdout cromosómico, también si comparten cromosoma; el holdout se
+  fuerza a `test`; los cromosomas nunca cruzan splits en ese modo. El manifiesto
+  registra `grouping` con modo, umbral, holdout y número de grupos.
 - Cada split debe contener ambas clases; si no, `prepare_splits` falla.
+
+**Contrato de `prepare_folds`**
+
+- Requiere `k >= 2` (por defecto `cfg.folds`, entre 2 y 10).
+- El split `test` exterior es fijo para todos los folds; `train`/`val` se obtienen particionando los grupos de train+val exteriores en K folds balanceados por registros y positivos.
+- Cada fold escribe `folds/fold_{i}/{train,val,test}.parquet` y su `manifest.json`; `folds/manifest.json` resume K, semilla, agrupación y hashes.
+- Cada fold verifica guías disjuntas, ambas clases y, si hay agrupación, cromosomas disjuntos.
 - `load_splits` lee los Parquet y verifica los SHA-256 del manifiesto.
 
 **Contrato de `build_dataloaders`**
@@ -168,11 +180,12 @@ def build_dataloaders(
 
 ### 2.2 `Model`
 
-**Responsabilidad:** construir el clasificador DNABERT-2-117M y ejecutar el fine-tuning de C0 con early stopping.
+**Responsabilidad:** construir el clasificador DNABERT-2-117M y ejecutar el fine-tuning de C0 con early stopping. La evaluación pura (`evaluate`, `EvalResult`) vive en `evaluation.py` para que `model` y `training` la compartan sin una dependencia circular.
 
 ```python
 def build_c0(cfg: ModelConfig) -> nn.Module: ...
 
+# evaluation.py, compartido por model y training
 def evaluate(
     model: nn.Module,
     loader: DataLoader,
@@ -198,7 +211,7 @@ def finetune_c0(
 - Congela embeddings solo si `cfg.freeze_embeddings=True`; por defecto se fine-tunea el encoder completo.
 - `cfg.use_mock=True` construye un clasificador local diminuto con la misma interfaz, sin descargar pesos; se usa en tests.
 
-**Contrato de `evaluate`**
+**Contrato de `evaluate` (`evaluation.py`)**
 
 - Devuelve `EvalResult(loss, auc, accuracy, n_examples, positive_rate)`.
 - Un split vacío o con una sola clase falla explícitamente; nunca se convierte
@@ -218,6 +231,16 @@ def finetune_c0(
   hashes de datos/splits y hash de los pesos.
 - Los artefactos son write-once: un `exp_id` existente falla salvo
   `overwrite=True`, que borra ese run y sus pesos antes de reintentar.
+- `adversarial=True` genera ejemplos adversariales por batch con
+  `attack.adversarial_input_ids` (requiere `token_space`) antes del paso de
+  optimización; el manifiesto registra ataque, epsilon e iteraciones.
+- Con `adv_attack="freelb"` se usa `attack.free_adversarial_tokens` y la pérdida
+  es la media de la trayectoria, con un solo paso de optimizador y gradientes
+  acumulados (`1/K` por variante).
+- Con `adv_attack="adfar"` el ejemplo se genera con PGD y la pérdida es
+  `CE limpia + beta · (1 − coseno(features limpias, features adversariales))`.
+- `sam=True` da un segundo paso forward/backward en el punto más desfavorable
+  (`rho`) antes de actualizar; solo está soportado sin AMP.
 - Devuelve la ruta del directorio de procedencia (`results/runs/{exp_id}`).
 
 ### 2.3 `Attack`
@@ -271,6 +294,9 @@ def run_attack(loader, context, *, attack: str, epsilon: float, iterations: int,
   5. No se usa `x + epsilon * sign(g)`; la proyección es discreta sobre embeddings.
 - **Token PGD**: repite el paso desde la secuencia adversarial actual y proyecta de vuelta a la bola L0 alrededor de la secuencia limpia; tras cada iteración solo las `k` posiciones seleccionadas pueden diferir de la limpia. PGD con `iterations=1` coincide con FGSM.
 - Los ataques se ejecutan **solo sobre `test`**; `AttackContext` rechaza cualquier otro split.
+- `adversarial_input_ids()` reutiliza el mismo núcleo FGSM/PGD pero es agnóstico al split: existe para adversarial training sobre `train` y nunca escribe caché.
+- `free_adversarial_tokens()` inicia en una perturbación L0 aleatoria sembrada y asciende varios pasos proyectando a la bola L0 limpia; devuelve la trayectoria para la pérdida promediada de FreeLB. Es una adaptación al espacio de tokens, no la KL del paper.
+- `attack="discrete"` es FGSM restringido a posiciones factibles: `protected_positions` (por ejemplo, la PAM) nunca se sustituyen, quedan fuera de la puntuación y no cuentan en el presupuesto elegible. La clave de caché las incluye cuando no están vacías.
 - ASR, Adv AUC y Delta AUC pertenecen a `Metrics`; `Attack` devuelve tensores limpios y adversariales, no métricas.
 
 `AttackResult` contiene `clean_input_ids`, `adv_input_ids`, `attention_mask`, `clean_logits`, `adv_logits`, `clean_preds`, `adv_preds`, `labels`, `attack`, `epsilon`, `iterations`, `seed`, `runtime_s`, `cache_key` y `from_cache`.
@@ -318,6 +344,13 @@ def apply_synaptic_diversity(
 - La definición operativa exacta y su justificación se registran en `docs/adr/0001-synaptic-diversity.md`.
 - Devuelve una copia del modelo; no muta C0 in-place.
 
+**Contrato de `apply_homeostasis` (DP3)**
+
+- Regula las salidas de `LayerNorm` y, si no hay, de las activaciones `Tanh`/`GELU`/`ReLU`.
+- Ajusta media y varianza por unidad hacia `target_mean` y `target_variance` con coeficiente `λ ∈ [0, 1]`: `λ=0` es no-op y `λ=1` estandariza por completo.
+- Devuelve una copia con hooks de forward y un registro `observed` de las estadísticas por capa, llenado en cada forward.
+- `build_c1` lo aplica al final si `cfg.homeostasis=True`.
+
 ### 2.5 `Metrics`
 
 **Responsabilidad:** calcular métricas de robustez de forma nativa y pura. No
@@ -326,6 +359,22 @@ utilizables (ADR-0012). No duplica lógica de ataque ni de carga de resultados.
 
 ```python
 def compute_clean_auc(clean_logits: torch.Tensor, labels: torch.Tensor) -> float: ...
+
+def compute_auprc(logits: torch.Tensor, labels: torch.Tensor) -> float: ...
+
+def compute_ece(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    n_bins: int = 10,
+) -> float: ...
+
+def recall_at_fpr(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    max_fpr: float = 0.01,
+) -> float: ...
 
 def compute_attack_metrics(
     clean_logits: torch.Tensor,
@@ -344,6 +393,13 @@ def compute_trivial_baseline(
 
 - `roc_auc_score(labels, softmax(clean_logits)[:, 1])`.
 - Entrada pura: no carga modelos ni toca `DataLoader`.
+
+**Contrato de `compute_auprc`, `compute_ece` y `recall_at_fpr`**
+
+- `compute_auprc`: average precision con la probabilidad de la clase positiva; exige dos clases.
+- `compute_ece`: bins de igual ancho sobre la confianza (máximo softmax) frente a la exactitud; `ECE = Σ_b (n_b/N)·|acc_b − conf_b|`; admite una sola clase.
+- `recall_at_fpr`: TPR interpolado sobre la curva ROC en `max_fpr` (por defecto 0.01); exige dos clases y `0 < max_fpr < 1`.
+- Las tres son puras y devuelven `float`; no sustituyen al veredicto de H1–H3.
 
 **Contrato de `compute_attack_metrics`**
 
@@ -389,48 +445,267 @@ def compute_trivial_baseline(
   de C0, valida pesos y generador, y escribe `results/metrics/{exp_id}.json`
   write-once. Un fallo de procedencia escribe `valid=false`, `Pendiente` y no
   publica ASR ni Delta AUC.
-- `scripts/06_update_tracking.py` regenera solo el bloque entre
-  `<!-- TRACKING:START -->` y `<!-- TRACKING:END -->`; `--check` falla si está
-  desactualizado.
+- `scripts/06_update_tracking.py` regenera solo el bloque delimitado por los
+  marcadores `TRACKING` de inicio y fin (definidos en `tracking.py`); `--check`
+  falla si está desactualizado.
+
+---
+
+### 2.6 `Calibration`
+
+**Responsabilidad:** ajustar la confianza post-hoc sin cambiar el ranking y producir bins de fiabilidad. Es puro y agnóstico al split: el llamador ajusta en validación y calibra en test.
+
+```python
+def fit_temperature(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    n_bins: int = 10,
+    max_iter: int = 50,
+) -> TemperatureScaler: ...
+
+def reliability_diagram(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    n_bins: int = 10,
+) -> tuple[ReliabilityBin, ...]: ...
+```
+
+**Contrato de `fit_temperature`**
+
+- Minimiza la NLL con un único parámetro `T > 0` (LBFGS determinista, `T` acotada a `[0.05, 100]`).
+- Exige dos clases.
+- Registra ECE antes y después sobre los mismos datos: es un diagnóstico, no una afirmación en held-out.
+- `TemperatureScaler.calibrate(logits) = logits / T`; nunca muta la entrada.
+
+**Contrato de `reliability_diagram`**
+
+- Bins de igual ancho; un bin vacío devuelve `confidence=None` y `accuracy=None`, no un cero inventado.
+- Admite una sola clase.
+
+---
+
+### 2.7 `Inference`
+
+**Responsabilidad:** comparar condiciones pareadas con la prueba adecuada, medir el tamaño del efecto y corregir por comparaciones múltiples. Es puro y no conoce modelos ni splits.
+
+```python
+def jarque_bera_p_value(values) -> float: ...           # normalidad de las diferencias
+def paired_t_p_value(before, after) -> float: ...       # t exacta (beta incompleta)
+def wilcoxon_signed_rank_p_value(before, after) -> float: ...
+def paired_comparison(before, after, *, seed, alpha=0.05) -> PairedComparison: ...
+def mean_ci(values, *, seed) -> tuple[float, float]: ...
+def holm_bonferroni(p_values, *, labels=None, alpha=0.05) -> tuple[HolmResult, ...]: ...
+def hypothesis_verdict(threshold, evidence) -> HypothesisVerdict: ...
+```
+
+**Contrato**
+
+- La pantalla de normalidad es Jarque-Bera sobre las diferencias pareadas; con `p >= alpha` se usa la t pareada, si no la Wilcoxon de rangos con signo (exacta hasta n = 16, aproximación normal con corrección de empates después).
+- El tamaño del efecto es siempre Cohen's `d_z`; los ceros de la Wilcoxon se descartan y la desviación cero se rechaza explícitamente.
+- El IC 95 % de la media es bootstrap percentil sembrado (ADR-0015), no una aproximación normal.
+- Holm-Bonferroni devuelve `p` ajustada en el orden original, con rango y rechazo; nunca reduce una `p` ajustada.
+- `H1_THRESHOLD`, `H2_THRESHOLD` y `H3_THRESHOLD` son criterios pre-registrados, no resultados. Un veredicto solo es `Se apoya` si se cumple el criterio numérico **y** la prueba es significativa; evidencia faltante produce `No concluyente`, nunca un cero.
+
+---
+
+### 2.8 `Ledger`
+
+**Responsabilidad:** registro de auditoría encadenado por hash, sin secuencias crudas. La secuencia se hashea con HMAC-SHA-256 y una clave; destruir la clave (crypto-shredding) desvincula los registros.
+
+```python
+def keyed_sequence_hash(sequence: str, *, key: bytes) -> str: ...
+def append_entry(entries, *, sequence_hash, model_version, flags=None) -> LedgerEntry: ...
+def verify_chain(entries) -> None: ...
+def write_ledger(path, entries, *, force=False) -> Path: ...
+def read_ledger(path) -> tuple[LedgerEntry, ...]: ...
+```
+
+**Contrato**
+
+- La entrada i encadena `previous_hash = entry_hash(i-1)`; la primera usa un hash génesis de 64 ceros.
+- `entry_hash = SHA-256(JSON canónico del payload)`, con `schema_version`, índice, hash de secuencia, versión de modelo, flags y hash previo.
+- `verify_chain` comprueba índice, encadenamiento y hash recalculado; cualquier alteración, eliminación o reordenamiento produce `LedgerIntegrityError`.
+- `write_ledger` es write-once y escribe JSON Lines; `read_ledger` verifica la cadena al leer.
+- Nunca se escribe la secuencia cruda: solo su HMAC.
+
+---
+
+### 2.9 `Runner`
+
+**Responsabilidad:** materializar la matriz condición × semilla × fold, ejecutar cada trial con un ejecutor inyectable, persistir la evidencia y agregar media, desviación e IC por condición, con presupuesto de GPU-h.
+
+```python
+def build_trial_matrix(conditions, seeds, folds) -> tuple[TrialSpec, ...]: ...
+def run_matrix(specs, execute, *, output_dir, budget_gpu_hours=None, clock=...) -> tuple[TrialRecord, ...]: ...
+def aggregate_records(records, *, seed=0, confidence=0.95) -> tuple[AggregateResult, ...]: ...
+```
+
+**Contrato**
+
+- La matriz es el producto cartesiano ordenado y sin duplicados; un `trial_id` inválido o repetido es error.
+- `run_matrix` mide el tiempo por trial, escribe `trials/{trial_id}.json` write-once y `aggregates.json`, y lanza `BudgetExceededError` si el acumulado supera el presupuesto (sin borrar la evidencia ya escrita).
+- La agregación usa `mean_ci` sembrado (ADR-0015); la desviación es muestral (`ddof=1`) y 0 con un solo trial.
+- El ejecutor y el reloj son inyectables: el runner no entrena por sí mismo ni toca GPU en las pruebas.
+
+---
+
+### 2.10 `Figures`
+
+**Responsabilidad:** convertir JSON de métricas en especificaciones de figura reproducibles y renderizarlas; una figura sin datos se emite como esquema vacío rotulado `N/E`, nunca con valores inventados.
+
+```python
+def build_figure_specs(*, metrics=None, predictions=None, calibration=None,
+                       ablations=None, risks=None) -> tuple[FigureSpec, ...]: ...
+def render_figure(spec: FigureSpec, path: str | Path) -> Path: ...
+def figure_manifest(specs, paths) -> tuple[dict[str, Any], ...]: ...
+```
+
+**Contrato**
+
+- Seis figuras fijas: ROC (4.2), PR (4.3), calibración (4.4), ASR/ΔAUC (4.5), ablaciones (4.6) y matriz de riesgos (4.7).
+- Sin datos, `status="N/E"` y `series` vacía; el render dibuja el texto `N/E` y desactiva los ejes.
+- `render_figure` importa matplotlib de forma diferida (dependencia de desarrollo).
+- El manifiesto registra `figure_id`, `status`, `source`, ruta y SHA-256 del PNG.
+
+---
+
+### 2.11 `Adaptation`
+
+**Responsabilidad:** detectar entradas fuera de distribución con Mahalanobis y aplicar, solo cuando procede, un paso acotado de adaptación en inferencia (DP4).
+
+```python
+def fit_mahalanobis(features, labels, *, quantile=0.95, shrinkage=1e-3) -> MahalanobisDetector: ...
+def one_step_tta(logits, *, lr=0.05, min_temperature=0.5, max_temperature=2.0) -> TTAResult: ...
+def selective_tta(logits, *, is_ood, confidence=None, confidence_threshold=None, lr=0.05) -> TTAResult: ...
+```
+
+**Contrato**
+
+- El detector usa medias por clase y una precisión compartida con regularización; el umbral es el cuantil solicitado de las distancias de referencia.
+- TTA ajusta una única temperatura con un paso de descenso de entropía, acotada a `[min, max]`; no muta logits ni modelo.
+- `selective_tta` solo se activa si `is_ood` o si la confianza cae por debajo del umbral; en caso contrario devuelve la entrada intacta con `temperature=1.0`.
+- La evaluación limpia no se adapta: la decisión de activar pertenece al llamador y queda registrada en `TTAResult.activated`.
+
+---
+
+### 2.12 `Ensemble`
+
+**Responsabilidad:** combinar las salidas de varios miembros y cuantificar su desacuerdo.
+
+```python
+def combine_ensemble(members, *, weights=None) -> EnsembleResult: ...
+def predictive_entropy(probabilities) -> torch.Tensor: ...
+def ensemble_accuracy(result, labels) -> float: ...
+def cross_entropy(result, labels) -> float: ...
+```
+
+**Contrato**
+
+- Pesos normalizados a suma 1; negativos o suma cero son error.
+- `std_probabilities` es la desviación poblacional ponderada entre miembros; `agreement` es la fracción ponderada de miembros cuyo argmax coincide con el del ensemble.
+- Todas las funciones son puras y exigen la misma forma `(N, C)`.
+
+---
+
+### 2.13 `Ablations`
+
+**Responsabilidad:** generar la matriz factorial de C1 desde una sola configuración base.
+
+```python
+def build_ablations(base, *, tta=True) -> tuple[AblationSpec, ...]: ...
+def ablation_plasticity_config(base, spec) -> PlasticityConfig: ...
+def ablation_matrix(base, *, tta=True) -> dict[str, dict]: ...
+```
+
+**Contrato**
+
+- Cinco condiciones: `C1`, `C1-poda`, `C1-diversidad`, `C1-homeostasis` y `C1-TTA`; cada ablación desactiva exactamente un mecanismo.
+- `C1` conserva los valores de la base y el resto preserva todos los campos no ablacionados.
+- La matriz es serializable; `scripts/11_build_ablations.py` escribe un YAML resuelto por condición y un manifiesto.
+- Los nombres de condición son cerrados: una etiqueta desconocida es error.
+
+---
+
+### 2.14 `Budget`
+
+**Responsabilidad:** contabilidad de GPU-h a priori: `trials × folds × épocas × segundos/época`, por condición y total, con veredicto frente al presupuesto declarado.
+
+```python
+def gpu_hours(seconds: float) -> float: ...
+def build_budget(entries) -> BudgetTable: ...
+def check_budget(table, *, budget_gpu_hours=80.0) -> BudgetVerdict: ...
+```
+
+**Contrato**
+
+- `BudgetEntry` valida condición no vacía, enteros positivos y segundos por época > 0.
+- La tabla agrega por condición y en total; condiciones duplicadas o lista vacía son error.
+- El veredicto reporta `fits`, horas restantes y un factor de reducción `max(1, total / presupuesto)` cuando no cabe.
+- Es aritmética planificada, no medición: el runner registra el tiempo real por trial.
+
+---
+
+### 2.15 `Energy`
+
+**Responsabilidad:** estimar kWh y CO₂e a partir de GPU-h y una potencia medida o supuesta; el CO₂e solo se publica si existe un factor de emisión de la red.
+
+```python
+def energy_kwh(power_watts, seconds, *, pue=1.0) -> float: ...
+def carbon_kg(kwh, grid_intensity_g_per_kwh) -> float: ...
+def estimate_energy(gpu_hours, *, power_watts, grid_intensity_g_per_kwh=None, pue=1.0, measured_power=False) -> EnergyEstimate: ...
+def estimate_interval(gpu_hours, *, low_power_watts, high_power_watts, pue=1.0) -> tuple[float, float]: ...
+```
+
+**Contrato**
+
+- `kWh = W × PUE × s / 3.6e6`; `kg CO₂e = kWh × g/kWh / 1000`.
+- Sin factor de emisión, `kg_co2e=None` (N/D), nunca un número inventado.
+- `measured_power` distingue medición de supuesto; el reporte lo declara.
+- `pue >= 1`, potencias y tiempos no negativos.
 
 ---
 
 ## 3. Estructura de Directorios
 
 ```text
-Darwin-ANN/
+Darwin-s-Finch/
 ├── ARCHITECTURE.md
+├── PLAN.md
+├── TASK.md
 ├── README.md
+├── SECURITY.md
 ├── pyproject.toml
 ├── requirements.lock
+├── uv.lock
 ├── configs/
 │   ├── base.yaml
 │   ├── c0_dnabert2.yaml
 │   ├── c0_mock.yaml
+│   ├── c1_mock.yaml
 │   ├── c1_pruning.yaml
 │   └── attacks/
 │       ├── fgsm.yaml
 │       └── pgd.yaml
-├── data/
+├── data/                      # (git-ignored) regenerable desde el crudo
 │   ├── raw/
-│   │   └── circle_seq/
-│   │       └── circle_seq.parquet
+│   │   ├── circle_seq/        # extracto real
+│   │   └── circle_seq_mock/   # generador sintético determinista
 │   ├── processed/
-│   │   └── circle_seq.parquet
-│   └── splits/
-│       ├── train.parquet
-│       ├── val.parquet
-│       ├── test.parquet
-│       └── manifest.json
+│   │   ├── circle_seq.parquet
+│   │   └── circle_seq_mock.parquet
+│   ├── splits/
+│   │   ├── train.parquet
+│   │   ├── val.parquet
+│   │   ├── test.parquet
+│   │   └── manifest.json
+│   └── splits_mock/           # mismo contrato, datos sintéticos
 ├── docs/
-│   └── adr/
-│       ├── 0005-genoarmory-vendoring.md
-│       ├── 0006-bulge-representation.md
-│       ├── 0007-single-config-resolution.md
-│       ├── 0008-guide-disjoint-stratified-split.md
-│       ├── 0009-run-artifact-layout.md
-│       └── 0010-attack-interface-and-l0.md
-├── models/
+│   ├── STATUS.md
+│   ├── CONTEXT.md
+│   └── adr/                   # 0001-… a 0021-… (ver README de ADR)
+├── models/                    # (git-ignored)
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/
 │   ├── c0/
@@ -440,16 +715,36 @@ Darwin-ANN/
 ├── src/
 │   └── darwin_ann/
 │       ├── __init__.py
+│       ├── ablations.py
+│       ├── adversarial_eval.py
+│       ├── adaptation.py
+│       ├── artifacts.py
+│       ├── attack.py
+│       ├── budget.py
+│       ├── c1.py
+│       ├── calibration.py
 │       ├── config.py
 │       ├── data.py
-│       ├── model.py
-│       ├── attack.py
-│       ├── plasticity.py
+│       ├── device.py
+│       ├── energy.py
+│       ├── evaluation.py
+│       ├── ensemble.py
+│       ├── figures.py
+│       ├── inference.py
+│       ├── ledger.py
 │       ├── metrics.py
+│       ├── metrics_report.py
+│       ├── model.py
+│       ├── model_card.py
+│       ├── plasticity.py
+│       ├── provenance.py
 │       ├── reproducibility.py
-│       ├── artifacts.py
 │       ├── runs.py
+│       ├── runner.py
+│       ├── sbom.py
 │       ├── tokenization.py
+│       ├── tracking.py
+│       ├── training.py
 │       └── vendor/
 │           └── genoarmory/
 │               ├── GenoArmory.py
@@ -461,11 +756,21 @@ Darwin-ANN/
 │   ├── 03_build_c1.py
 │   ├── 04_run_attacks.py
 │   ├── 05_compute_metrics.py
-│   └── 06_update_tracking.py
-├── results/
+│   ├── 06_update_tracking.py
+│   ├── 07_model_card.py
+│   ├── 08_generate_sbom.py
+│   ├── 09_run_matrix.py
+│   ├── 10_generate_figures.py
+│   ├── 11_build_ablations.py
+│   ├── 12_gpu_budget.py
+│   └── 13_energy_report.py
+├── results/                   # (git-ignored) write-once
 │   ├── adversarial/
+│   │   ├── {cache_key}.pt
+│   │   ├── {cache_key}.json
+│   │   └── attack_runs/{exp_id}.json
 │   ├── metrics/
-│   │   └── {exp_id}.json
+│   │   └── {metric_id}.json
 │   ├── checkpoints/
 │   └── runs/
 │       └── {exp_id}/
@@ -474,11 +779,9 @@ Darwin-ANN/
 │           ├── resolved_config.yaml
 │           └── training_history.json
 └── tests/
-    ├── test_data.py
-    ├── test_model.py
-    ├── test_attack.py
-    ├── test_plasticity.py
-    └── test_metrics.py
+    ├── test_*.py               # 32 archivos de contrato
+    ├── conftest.py
+    └── support.py
 ```
 
 Reglas de rutas:
@@ -494,7 +797,7 @@ Reglas de rutas:
 
 1. **Cargar configuración y fijar semillas.** Leer `configs/base.yaml` + el YAML del experimento, resolver herencia y ejecutar `set_global_seed(cfg.seed)`.
 2. **Ingesta CIRCLE-Seq.** `load_circle_seq()` valida el esquema de `data/raw/circle_seq/`, normaliza a `data/processed/circle_seq.parquet` y rechaza duplicados o secuencias inválidas.
-3. **Splits guía-disjuntos.** Generar `train/val/test` con `guide_id` disjuntos, estratificación por `label` y manifiestos SHA-256 en `data/splits/`.
+3. **Splits y folds agrupados.** Asignar grupos completos por secuencia única de guía (homología y cromosoma opcionales) a `train`/`val`/`test`; derivar negativos por partición; escribir manifiestos v2 con hashes que `load_splits` verifica junto con el contrato. El protocolo primario es 80/10/10; K-fold es análisis secundario.
 4. **Tokenización.** `load_splits()` lee los splits verificados y
    `build_dataloaders()` aplica el tokenizer BPE de DNABERT-2 con
    `max_length=128` y devuelve `DataLoader` deterministas.
@@ -516,7 +819,7 @@ Invariantes del pipeline:
 
 ## 5. Matriz de Seguimiento (Tracking)
 
-La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/metrics/*.json`. El script escribe únicamente entre los marcadores `<!-- TRACKING:START -->` y `<!-- TRACKING:END -->`; el resto del documento no se toca. Con `--check`, falla si la tabla está desactualizada.
+La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/metrics/*.json`. El script escribe únicamente entre los marcadores `TRACKING` de inicio y fin que aparecen debajo; el resto del documento no se toca. Con `--check`, falla si la tabla está desactualizada.
 
 <!-- TRACKING:START -->
 | ID Experimento | Modelo (C0/C1) | Ataque (None/FGSM/PGD) | Epsilon | Iteraciones | Clean AUC | ASR | Delta AUC | Estado (Pendiente/En curso/Completado) |

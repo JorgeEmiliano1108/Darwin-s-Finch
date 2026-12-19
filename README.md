@@ -1,7 +1,8 @@
-# Darwin-ANN
+# Darwin-Finch
 
 Robustez adversarial para la predicción de sitios **off-target** de CRISPR-Cas9
-con **DNABERT-2**.
+con **DNABERT-2**. La distribución se publica como `darwin-ann` y el módulo se
+importa como `darwin_ann`; ver ADR-0016.
 
 El proyecto compara dos modelos:
 
@@ -14,22 +15,7 @@ reportan `Clean AUC`, `ASR` y `Delta AUC`.
 
 ## Estado
 
-| Fase | Alcance | Estado |
-|---|---|---|
-| 0 | Higiene, Git, documentación, gates de calidad | Completada |
-| 1 | C0: `Data` + `Model` + configuración + runs | Completada |
-| 2 | `Attack` (FGSM/PGD) | Completada |
-| 3 | `Plasticity` (C1) | Completada |
-| 4 | `Metrics` + tracking | Completada |
-| 5 | Integración, lock con hashes y CI | Completada |
-
-> El pipeline mock corre de extremo a extremo sin GPU ni descargas: datos, C0,
-> C1, ataques FGSM/PGD, métricas nativas y tabla de tracking. El modelo real se
-> cubre con una lane `slow` manual.
-
-El detalle vive en [`docs/STATUS.md`](docs/STATUS.md). `ARCHITECTURE.md` es la
-especificación objetivo; `docs/STATUS.md` es la fuente de verdad sobre lo que
-está implementado.
+Fases 0–5 completadas: el pipeline mock corre de extremo a extremo y el modelo real se cubre con una lane `slow` manual. El estado detallado, con lo que falta y por qué, vive en [`docs/STATUS.md`](docs/STATUS.md); `ARCHITECTURE.md` es la especificación objetivo y `docs/STATUS.md` la fuente de verdad de lo implementado.
 
 ## Requisitos
 
@@ -56,6 +42,7 @@ python -m pip check
 
 ```bash
 uv run python scripts/01_prepare_data.py --config configs/c0_mock.yaml
+uv run python scripts/01_prepare_data.py --config configs/c0_dnabert2.yaml --check
 uv run python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
 uv run python scripts/03_build_c1.py --config configs/c1_mock.yaml
 uv run python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
@@ -107,34 +94,16 @@ commit SHA de 40 caracteres hexadecimales.
 
 ## Estructura
 
+El árbol completo, con cada módulo de `src/darwin_ann/`, vive en
+[`ARCHITECTURE.md`](ARCHITECTURE.md) §3. De un vistazo:
+
 ```text
-configs/            Configuración por experimento (herencia con defaults:)
-docs/
-  STATUS.md         Estado real del proyecto y decisiones
-  CONTEXT.md        Glosario de dominio
-  adr/              Decisiones difíciles de revertir
-scripts/            Orquestación fina (01 datos → 06 tracking)
-src/darwin_ann/
-  config.py         Carga y resolución de configuración
-  data.py           Ingesta, validación, splits y DataLoaders
-  device.py         Resolución de dispositivo y batches
-  model.py          Construcción, evaluación, carga y fine-tuning de C0
-  training.py       Bucle de entrenamiento y artefactos del run
-  attack.py         FGSM/PGD nativo, TokenSpace y caché adversarial
-  plasticity.py     Pruning estructural, máscaras y diversidad sináptica
-  c1.py             Construcción, persistencia y carga de C1
-  provenance.py     Verificación fail-closed de runs, ataques y checkpoints C1
-  adversarial_eval.py Evaluación de C1 sobre artefactos adversariales C0
-  metrics.py        AUC, ASR, Delta AUC y baseline trivial
-  metrics_report.py Informe validado en results/metrics
-  tracking.py       Tabla autogenerada entre marcadores
-  reproducibility.py Semillas y determinismo
-  artifacts.py      Escritura atómica write-once y hashes
-  runs.py           RunManifest y layout results/runs/{exp_id}
-  tokenization.py   Tokenizer real, adaptador mock y TokenSpace
-  vendor/           GenoArmory vendorizado (MIT, sin uso en el camino nativo)
-tests/              Suite de contrato por módulo
-uv.lock             Resolución reproducible con hashes
+configs/       Configuración por experimento (herencia con defaults:)
+docs/          STATUS, CONTEXT, DATASET, ADR, gobernanza
+scripts/       Orquestación fina (01 datos → 13 reportes)
+src/darwin_ann/  Paquete instalable darwin_ann
+tests/         Suite de contrato por módulo
+uv.lock        Resolución reproducible con hashes
 ```
 
 ## Calidad
@@ -155,6 +124,11 @@ suite rápida con el lock congelado; el modelo real corre en el workflow manual
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — especificación del sistema.
 - [`docs/STATUS.md`](docs/STATUS.md) — qué está hecho, qué no y por qué.
+- [`PLAN.md`](PLAN.md) — estrategia y hoja de ruta por rebanadas.
+- [`TASK.md`](TASK.md) — backlog ejecutable con criterios de aceptación.
 - [`docs/CONTEXT.md`](docs/CONTEXT.md) — vocabulario de dominio.
+- [`docs/DATASET.md`](docs/DATASET.md) — dataset card y protocolo de partición.
+- [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md) — model card generada desde el manifiesto.
+- [`docs/DPIA.md`](docs/DPIA.md) y [`docs/CLASSIFICATION_MEMO.md`](docs/CLASSIFICATION_MEMO.md) — privacidad y gap assessment regulatorio.
 - [`docs/adr/`](docs/adr/) — decisiones arquitectónicas.
 - [`SECURITY.md`](SECURITY.md) — modelo de amenazas y riesgos aceptados.

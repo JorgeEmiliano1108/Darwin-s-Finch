@@ -1,13 +1,16 @@
-# STATUS — Darwin-ANN
+# STATUS — Darwin-Finch
 
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-11-08.
+> Última actualización: 2026-12-19.
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
-> extremo con los scripts 01→06, la suite rápida es determinista y sin red, y
+> extremo con los scripts 01→13, la suite rápida es determinista y sin red, y
 > el modelo real DNABERT-2 se cubre con una lane `slow` manual.
+>
+> La planificación a nivel código vive en `PLAN.md` (estrategia) y `TASK.md`
+> (backlog ejecutable).
 
 ## Fases
 
@@ -29,19 +32,33 @@
 | Artefactos | `src/darwin_ann/artifacts.py` | Implementado: `write_once` atómico + hashes |
 | Runs | `src/darwin_ann/runs.py` | Implementado: `RunManifest` en `results/runs/{exp_id}` |
 | Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real + adaptador mock |
-| `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `prepare_splits`, `load_splits`, `build_dataloaders` |
+| `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `plan_splits`/`prepare_splits` y `plan_folds`/`prepare_folds` con grupos por secuencia única de guía (homología y holdout opcionales), negativos por partición, manifiesto v2 validado al cargar, `load_splits`, `build_dataloaders` |
 | `Device` | `src/darwin_ann/device.py` | Implementado: resolución de dispositivo y movimiento de batches |
-| `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `load_c0`, `evaluate`, `predict_logits`; `finetune_c0` delega |
-| `Training` | `src/darwin_ann/training.py` | Implementado: bucle de entrenamiento, checkpoint y artefactos del run |
-| `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, FGSM, PGD, caché y manifiesto de ataques |
-| `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad y máscaras |
+| `Evaluation` | `src/darwin_ann/evaluation.py` | Implementado: `EvalResult` y `evaluate` puros; compartidos por `Model` y `Training` sin ciclo de imports |
+| `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `load_c0`, `predict_logits`; reexporta `evaluate`; `finetune_c0` delega |
+| `Training` | `src/darwin_ann/training.py` | Implementado: bucle de entrenamiento, checkpoint, artefactos del run, adversarial FGSM/PGD/FreeLB/ADFAR y SAM |
+| `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, FGSM, PGD, discreto factible, caché y manifiesto de ataques |
+| `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad, máscaras y homeóstasis opcional |
 | `C1` | `src/darwin_ann/c1.py` | Implementado: `build_c1_experiment`, `load_c1`, sidecars de procedencia |
 | `Provenance` | `src/darwin_ann/provenance.py` | Implementado: verificación fail-closed de runs, ataques y checkpoints C1 |
 | `Adversarial eval` | `src/darwin_ann/adversarial_eval.py` | Implementado: C1 evalúa los artefactos C0 sin reatacar |
-| `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, ASR, Delta AUC, baseline trivial e intervalos bootstrap |
+| `Metrics` | `src/darwin_ann/metrics.py` | Implementado: AUC, AUPRC, ECE, recall@FPR, ASR, Delta AUC, baseline trivial e intervalos bootstrap |
+| `Calibration` | `src/darwin_ann/calibration.py` | Implementado: temperature scaling en validación, `ReliabilityBin` y diagrama de fiabilidad |
+| `Inference` | `src/darwin_ann/inference.py` | Implementado: Jarque-Bera, t pareada exacta, Wilcoxon, `d_z`, IC bootstrap y Holm-Bonferroni |
+| `Ledger` | `src/darwin_ann/ledger.py` | Implementado: cadena de hashes, HMAC de secuencia y verificación fail-closed |
+| `Runner` | `src/darwin_ann/runner.py` | Implementado: matriz condición × semilla × fold, ejecución inyectable, agregación con IC y presupuesto GPU-h |
+| `Figures` | `src/darwin_ann/figures.py` | Implementado: especificaciones ROC/PR/calibración/ASR/ablaciones/riesgos con estado `N/E` honesto |
+| `Adaptation` | `src/darwin_ann/adaptation.py` | Implementado: Mahalanobis OOD y TTA de un paso acotada, selectiva por OOD/confianza |
+| `Ensemble` | `src/darwin_ann/ensemble.py` | Implementado: combinación ponderada, desviación entre miembros, acuerdo y entropía |
+| `Ablations` | `src/darwin_ann/ablations.py` | Implementado: matriz factorial de 5 condiciones desde una configuración base |
+| `Budget` | `src/darwin_ann/budget.py` | Implementado: GPU-h por condición y total, veredicto de presupuesto y factor de reducción |
+| `Energy` | `src/darwin_ann/energy.py` | Implementado: kWh con PUE, CO₂e solo con factor de emisión y rango de potencia |
 | `Metrics report` | `src/darwin_ann/metrics_report.py` | Implementado: validación de hashes/generador y registros `results/metrics` |
 | `Tracking` | `src/darwin_ann/tracking.py` | Implementado: tabla entre marcadores y `--check` |
-| Orquestación | `scripts/01`–`scripts/06` | Implementado para C0, C1, ataques, métricas y tracking |
+| `Model card` | `src/darwin_ann/model_card.py` | Implementado: render determinista desde el manifiesto, con `N/E` y sin afirmar conformidad |
+| `SBOM` | `src/darwin_ann/sbom.py` | Implementado: CycloneDX 1.5, inventario de licencias y componente vendorizado |
+| `Sources` | `src/darwin_ann/sources.py` | Implementado: adaptador CIRCLE-Seq, política de negativos derivados y dataset etiquetado (ADR-0020) |
+| Orquestación | `scripts/01`–`scripts/13` | Implementado para datos, C0, C1, ataques, métricas, tracking, model card, SBOM, matriz, figuras, ablaciones, presupuesto GPU y energía |
 
 ## Decisiones tomadas (2026-11-01)
 
@@ -171,18 +188,32 @@
 - `SECURITY.md` documenta el modelo de amenazas y el riesgo aceptado de
   `transformers` 4.x mientras la lane `slow` siga verde.
 
-## Deuda pendiente (heredada del análisis)
+## Mantenimiento 2026-12-18
 
-| ID | Tema | Fase |
-|---|---|---|
-| DT-16 | `model.py` concentraba entrenamiento y evaluación | Resuelto en Fase 3.0 (`training.py`, `device.py`) |
-| DT-18 | `requirements.lock` no es un lock con transitivas/hashes | Resuelto en Fase 5 (`uv.lock` + export con hashes) |
-| DT-19 | Faltan tests `@slow` con DNABERT-2 real | Resuelto en Fase 5 (`tests/test_slow_dnabert2.py`) |
-| DT-21 | Interfaz de Attack infraespecificada (tokenizer, cache key) | Resuelto en ADR-0010 |
-| DT-22 | ADRs de pruning, diversidad y recovery | Resuelto en ADR-0001/0003/0004 |
-| DT-23 | Convención de idioma: código/ADR en inglés, docs de usuario en español | Resuelto en `CONTEXT.md` |
-| DT-24 | `mlflow` está en el lock pero no se usa | Resuelto en Fase 5 (dependencia eliminada) |
-| DT-25 | CI no existe; el lock no se valida en cada push | Resuelto en Fase 5 (`.github/workflows/ci.yml`) |
+- `evaluation.py` se extrajo de `model.py` (`EvalResult`, `evaluate`) para que
+  `training.py` no dependa de `model.py`. El grafo de imports de
+  `src/darwin_ann/` queda acíclico a nivel de módulo; `model.finetune_c0`
+  conserva una importación diferida de `training` para no cargar todo el
+  pipeline al importar el paquete.
+- `model.py` reexporta `EvalResult` y `evaluate`: la API pública
+  (`darwin_ann.EvalResult`, `darwin_ann.evaluate`) no cambia.
+- Verificación de la línea base (2026-12-19): 411 pruebas rápidas pasaron (1
+  deseleccionada), cobertura 89.39 %, `ruff check` y
+  `ruff format --check` limpios; la lane `slow` se re-ejecutó y pasó (18.94 s).
+- T-113: `metrics.bootstrap_attack_intervals` admite grupos (bootstrap de
+  clúster) y declara `unit`/`n_groups`; ASR sin aciertos limpios es `None`;
+  `runner.aggregate_records` agrega por fold; H2/H3 quedaron congruentes con su
+  criterio (ADR-0022). `metrics_report` sigue en bootstrap por registro hasta
+  que la caché adversarial transporte identificadores de registro.
+- La lane `slow` de DNABERT-2 no se re-ejecutó; su último resultado registrado
+  sigue siendo el del 2026-11-08.
+- `PLAN.md` y `TASK.md` documentan la estrategia y el backlog ejecutable.
+- `calibration.py` añade temperature scaling ajustado en validación y bins de
+  fiabilidad, con 9 pruebas de contrato; la evaluación de calibración se hace
+  en test, nunca en el split de ajuste.
+
+La deuda heredada del análisis inicial está resuelta y su historial de cierre
+vive en `TASK.md`; aquí no se repite.
 
 ## Verificación
 
