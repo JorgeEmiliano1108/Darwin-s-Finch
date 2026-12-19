@@ -25,7 +25,9 @@ dependencies = [
 dev = [
   # Only needed by the smoke test for the vendored GenoArmory source.
   "matplotlib==3.11.2",
+  "openpyxl>=3.1.5",
   "pytest==9.2.0",
+  "pytest-cov==7.1.0",
   "ruff==0.17.3",
   "uv==0.13.6",
 ]
@@ -62,6 +64,7 @@ source = ["src/darwin_ann"]
 omit = ["src/darwin_ann/vendor/*"]
 
 [tool.coverage.report]
+fail_under = 80
 exclude_lines = [
   "pragma: no cover",
   "if __name__ == .__main__.:",
