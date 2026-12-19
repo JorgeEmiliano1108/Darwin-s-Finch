@@ -1,0 +1,14 @@
+exp_id: EXP-MATRIX-MOCK
+output_dir: results/matrix/EXP-MATRIX-MOCK
+budget_gpu_hours: 60
+
+# Requisito: preparar los folds con `folds: 5` en el YAML de datos
+# (scripts/01_prepare_data.py) antes de ejecutar con --execute.
+folds_dir: data/splits_mock/folds
+
+conditions:
+  C0: configs/c0_mock.yaml
+  AdvTrain: configs/advtrain_mock.yaml
+
+seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+folds: [0, 1, 2, 3, 4]

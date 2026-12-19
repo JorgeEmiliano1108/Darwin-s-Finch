@@ -10,11 +10,15 @@ from pathlib import Path
 
 import pandas as pd
 import torch
+import yaml
+
+from darwin_ann.data import detect_split_leaks
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT_ROOT / "configs" / "c0_mock.yaml"
 C1_CONFIG = PROJECT_ROOT / "configs" / "c1_mock.yaml"
 ATTACK_CONFIG = PROJECT_ROOT / "configs" / "attacks" / "fgsm.yaml"
+NEGATIVES_CONFIG = PROJECT_ROOT / "configs" / "negatives_mock.yaml"
 
 
 def _run(
@@ -48,10 +52,96 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def test_prepare_data_derives_negatives_from_the_configured_policy(tmp_path: Path) -> None:
+    prepare = _run("01_prepare_data.py", tmp_path, config=NEGATIVES_CONFIG)
+    assert prepare.returncode == 0, prepare.stderr
+
+    splits_dir = tmp_path / "data" / "splits_negatives_mock"
+    manifest = json.loads((splits_dir / "manifest.json").read_text(encoding="utf-8"))
+    policy = json.loads((splits_dir / "negatives_policy.json").read_text(encoding="utf-8"))
+
+    assert policy["strategy"] == "cross_guide"
+    assert policy["seed"] == 42
+    assert policy["n_negatives"] > 0
+    assert manifest["schema_version"] == 2
+    assert manifest["protocol"] == "holdout"
+    assert manifest["grouping"]["unit"] == "guide_seq"
+    assert manifest["grouping"]["n_groups"] == manifest["dataset"]["n_unique_guide_seqs"]
+    assert manifest["negatives"]["enabled"]
+    assert manifest["negatives"]["realized_ratio"] > 0
+    assert manifest["dataset"]["n_records"] > 0
+    assert 0.0 < manifest["splits"]["train"]["positive_rate"] < 1.0
+
+    splits = {
+        name: pd.read_parquet(splits_dir / f"{name}.parquet") for name in ("train", "val", "test")
+    }
+    ids = pd.concat([split["record_id"] for split in splits.values()], ignore_index=True)
+    assert ids.is_unique
+    assert not detect_split_leaks(splits, target_identity=0.9)
+
+
+def test_prepare_data_check_reports_without_writing(tmp_path: Path) -> None:
+    checked = _run_tool(
+        "01_prepare_data.py",
+        tmp_path,
+        ["--config", str(NEGATIVES_CONFIG), "--check"],
+    )
+    assert checked.returncode == 0, checked.stderr
+    report = json.loads(checked.stdout)
+    assert report["holdout"]["feasible"]
+    assert not (tmp_path / "data" / "splits_negatives_mock").exists()
+
+
+def test_run_matrix_plans_without_executing_and_rejects_a_bad_matrix(tmp_path: Path) -> None:
+    matrix = {
+        "output_dir": "results/matrix/EXP-PLAN",
+        "conditions": {"C0": "configs/c0_mock.yaml"},
+        "seeds": [1, 2],
+        "folds": [0],
+    }
+    path = tmp_path / "matrix.yaml"
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+
+    planned = _run_tool("09_run_matrix.py", tmp_path, ["--matrix", str(path)])
+    assert planned.returncode == 0, planned.stderr
+    plan = json.loads(
+        (tmp_path / "results" / "matrix" / "EXP-PLAN" / "plan.json").read_text(encoding="utf-8")
+    )
+    assert plan["n_trials"] == 2
+    assert plan["trials"] == ["C0-S01-F00", "C0-S02-F00"]
+
+    del matrix["seeds"]
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+    invalid = _run_tool("09_run_matrix.py", tmp_path, ["--matrix", str(path)])
+    assert invalid.returncode != 0
+    assert "seeds" in invalid.stderr
+
+
+def test_run_matrix_execute_failure_writes_no_aggregates(tmp_path: Path) -> None:
+    matrix = {
+        "output_dir": "results/matrix/EXP-FAIL",
+        "conditions": {"C0": str(CONFIG)},
+        "seeds": [1],
+        "folds": [0],
+        "folds_dir": "data/does-not-exist/folds",
+    }
+    path = tmp_path / "matrix.yaml"
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+
+    failed = _run_tool(
+        "09_run_matrix.py",
+        tmp_path,
+        ["--matrix", str(path), "--execute", "--timeout-seconds", "120"],
+    )
+
+    assert failed.returncode != 0
+    assert not (tmp_path / "results" / "matrix" / "EXP-FAIL" / "aggregates.json").exists()
+
+
 def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
     prepare = _run("01_prepare_data.py", tmp_path)
     assert prepare.returncode == 0, prepare.stderr
-    assert "Datos sintéticos" in prepare.stdout
+    assert "Datos sintéticos" in prepare.stderr
 
     raw = tmp_path / "data" / "raw" / "circle_seq_mock" / "synthetic_circle_seq.parquet"
     processed = tmp_path / "data" / "processed" / "circle_seq_mock.parquet"
