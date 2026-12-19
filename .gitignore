@@ -21,6 +21,9 @@ dist/
 # Repositorio de skills ajeno al proyecto
 skills-main/
 
+# Tesis (binario versionado fuera del repo)
+Tesis_*.docx
+
 # Sistema
 .DS_Store
 *.orig
