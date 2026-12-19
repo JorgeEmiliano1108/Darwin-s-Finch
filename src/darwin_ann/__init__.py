@@ -18,7 +18,8 @@ from darwin_ann.data import (
     prepare_splits,
     validate_circle_seq,
 )
-from darwin_ann.model import EvalResult, build_c0, evaluate, finetune_c0
+from darwin_ann.evaluation import EvalResult, evaluate
+from darwin_ann.model import build_c0, finetune_c0
 from darwin_ann.reproducibility import seed_worker, seeded_generator, set_global_seed
 from darwin_ann.tokenization import ACGTTokenSpace, CharTokenizer, build_tokenizer
 

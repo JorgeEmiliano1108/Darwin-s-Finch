@@ -95,6 +95,18 @@ class DiversityResult:
 
 
 @dataclass(frozen=True)
+class HomeostasisResult:
+    """C1 copy with homeostatic activation hooks and their observed state."""
+
+    model: nn.Module
+    layers: tuple[str, ...]
+    coefficient: float
+    target_mean: float
+    target_variance: float
+    observed: dict[str, dict[str, float]]
+
+
+@dataclass(frozen=True)
 class C1Result:
     """Complete C1 structure before optional recovery fine-tuning."""
 
@@ -108,6 +120,7 @@ class C1Result:
     seed: int
     n_pruned: int
     n_eligible: int
+    homeostasis: HomeostasisResult | None = None
 
 
 def apply_structural_pruning(
@@ -216,7 +229,7 @@ def build_c1(
     *,
     seed: int,
 ) -> C1Result:
-    """Compose structural pruning and synaptic diversity into C1."""
+    """Compose structural pruning, synaptic diversity and optional homeostasis."""
 
     pruned = apply_structural_pruning(
         model,
@@ -229,8 +242,18 @@ def build_c1(
         mask_ratio=cfg.mask_ratio,
         seed=seed,
     )
+    homeostasis = None
+    final_model = diversified.model
+    if cfg.homeostasis:
+        homeostasis = apply_homeostasis(
+            final_model,
+            coefficient=cfg.homeostasis_coefficient,
+            target_mean=cfg.homeostasis_target_mean,
+            target_variance=cfg.homeostasis_target_variance,
+        )
+        final_model = homeostasis.model
     return C1Result(
-        model=diversified.model,
+        model=final_model,
         pruning_masks=pruned.masks,
         diversity_masks=diversified.masks,
         sparsity=cfg.sparsity,
@@ -240,6 +263,72 @@ def build_c1(
         seed=seed,
         n_pruned=pruned.n_pruned,
         n_eligible=pruned.n_eligible,
+        homeostasis=homeostasis,
+    )
+
+
+def apply_homeostasis(
+    model: nn.Module,
+    *,
+    coefficient: float = 0.1,
+    target_mean: float = 0.0,
+    target_variance: float = 1.0,
+) -> HomeostasisResult:
+    """Return a copy whose LayerNorm activations are pulled toward targets.
+
+    The hook is a no-op at ``coefficient=0`` and tends to full per-unit
+    standardization at ``1``. ``observed`` is filled on every forward with the
+    batch statistics of each regulated layer.
+    """
+
+    if not 0.0 <= coefficient <= 1.0:
+        raise ValueError("coefficient debe estar en [0, 1]")
+    if target_variance <= 0:
+        raise ValueError("target_variance debe ser mayor que 0")
+
+    regulated = copy.deepcopy(model)
+    observed: dict[str, dict[str, float]] = {}
+    layers: list[str] = []
+
+    def _make_hook(name: str):
+        def _hook(_module: nn.Module, _inputs: object, output: object) -> object:
+            if not isinstance(output, torch.Tensor) or output.dim() < 2:
+                return output
+            dims = tuple(range(output.dim() - 1))
+            mean = output.mean(dim=dims, keepdim=True)
+            variance = output.var(dim=dims, unbiased=False, keepdim=True)
+            observed[name] = {
+                "mean": float(mean.mean().item()),
+                "variance": float(variance.mean().item()),
+            }
+            if coefficient == 0.0:
+                return output
+            normalized = (output - mean) / torch.sqrt(variance + 1e-5)
+            normalized = normalized * math.sqrt(target_variance) + target_mean
+            return output + coefficient * (normalized - output)
+
+        return _hook
+
+    for name, module in regulated.named_modules():
+        if isinstance(module, nn.LayerNorm):
+            module.register_forward_hook(_make_hook(name))
+            layers.append(name)
+    if not layers:
+        activation_types = (nn.Tanh, nn.GELU, nn.ReLU)
+        for name, module in regulated.named_modules():
+            if isinstance(module, activation_types):
+                module.register_forward_hook(_make_hook(name))
+                layers.append(name)
+    if not layers:
+        raise ValueError("El modelo no tiene LayerNorm ni activaciones regulables")
+
+    return HomeostasisResult(
+        model=regulated,
+        layers=tuple(layers),
+        coefficient=coefficient,
+        target_mean=target_mean,
+        target_variance=target_variance,
+        observed=observed,
     )
 
 

@@ -1,0 +1,12 @@
+defaults:
+  - c0_mock
+
+exp_id: EXP-SAM-MOCK
+
+training:
+  adversarial: true
+  adv_attack: fgsm
+  adv_epsilon: 0.01
+  sam: true
+  sam_rho: 0.05
+  use_amp: false

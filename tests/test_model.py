@@ -19,6 +19,7 @@ from darwin_ann.model import (
     finetune_c0,
     predict_logits,
 )
+from darwin_ann.tokenization import ACGTTokenSpace
 from tests.support import make_loaders
 
 
@@ -204,3 +205,120 @@ def test_early_stopping_stops_when_val_auc_does_not_improve(tmp_path: Path) -> N
     history = json.loads((run_directory / "training_history.json").read_text(encoding="utf-8"))
     assert history["epochs_run"] == 2
     assert history["stopped_early"] is True
+
+
+def test_finetune_c0_adversarial_training_uses_the_token_space(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(tmp_path, exp_id="adv-1", adversarial=True, adv_epsilon=0.01)
+
+    run_directory = finetune_c0(
+        model,
+        loaders["train"],
+        loaders["val"],
+        cfg,
+        test_loader=loaders["test"],
+        token_space=ACGTTokenSpace(),
+    )
+
+    manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["training"]["adversarial"] is True
+    assert manifest["training"]["adv_attack"] == "fgsm"
+    assert manifest["training"]["adv_epsilon"] == pytest.approx(0.01)
+    assert manifest["training"]["adv_iterations"] == 1
+
+
+def test_finetune_c0_requires_a_token_space_for_adversarial(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(tmp_path, exp_id="adv-2", adversarial=True)
+
+    with pytest.raises(ValueError, match="token_space"):
+        finetune_c0(model, loaders["train"], loaders["val"], cfg, test_loader=loaders["test"])
+
+
+def test_finetune_c0_freelb_training_averages_its_trajectory(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(
+        tmp_path,
+        exp_id="freelb-1",
+        adversarial=True,
+        adv_attack="freelb",
+        adv_steps=3,
+    )
+
+    run_directory = finetune_c0(
+        model,
+        loaders["train"],
+        loaders["val"],
+        cfg,
+        test_loader=loaders["test"],
+        token_space=ACGTTokenSpace(),
+    )
+
+    manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["training"]["adversarial"] is True
+    assert manifest["training"]["adv_attack"] == "freelb"
+    assert manifest["training"]["adv_steps"] == 3
+    assert manifest["training"]["adv_iterations"] == 1
+
+
+def test_finetune_c0_adfar_records_the_scatter_weight(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(
+        tmp_path,
+        exp_id="adfar-1",
+        adversarial=True,
+        adv_attack="adfar",
+        adv_iterations=2,
+        adv_beta=0.5,
+    )
+
+    run_directory = finetune_c0(
+        model,
+        loaders["train"],
+        loaders["val"],
+        cfg,
+        test_loader=loaders["test"],
+        token_space=ACGTTokenSpace(),
+    )
+
+    manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["training"]["adv_attack"] == "adfar"
+    assert manifest["training"]["adv_beta"] == pytest.approx(0.5)
+    assert manifest["training"]["adv_iterations"] == 2
+
+
+def test_finetune_c0_robust_sam_trains_and_records(tmp_path: Path) -> None:
+    loaders = make_loaders(tmp_path)
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    cfg = _train_config(
+        tmp_path,
+        exp_id="sam-1",
+        adversarial=True,
+        sam=True,
+        sam_rho=0.05,
+    )
+
+    run_directory = finetune_c0(
+        model,
+        loaders["train"],
+        loaders["val"],
+        cfg,
+        test_loader=loaders["test"],
+        token_space=ACGTTokenSpace(),
+    )
+
+    manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["training"]["sam"] is True
+    assert manifest["training"]["sam_rho"] == pytest.approx(0.05)
+    assert (tmp_path / "models" / "c0" / "sam-1" / "pytorch_model.bin").exists()
+
+
+def test_train_config_rejects_invalid_defense_settings() -> None:
+    with pytest.raises(ValueError, match="sam_rho"):
+        TrainConfig(exp_id="bad-sam", sam_rho=0.0)
+    with pytest.raises(ValueError, match="adv_beta"):
+        TrainConfig(exp_id="bad-adfar", adv_beta=-1.0)

@@ -45,3 +45,22 @@ def test_build_data_provenance_includes_the_splits_manifest(tmp_path: Path) -> N
     payload = build_data_provenance(cfg)
 
     assert payload["splits_manifest_sha256"] == sha256_path(manifest)
+
+
+def test_build_data_provenance_propagates_the_dataset_version(tmp_path: Path) -> None:
+    cfg = DataConfig(
+        raw_dir=tmp_path / "raw",
+        processed_path=tmp_path / "processed.parquet",
+        splits_dir=tmp_path / "splits",
+        dataset_version="circle-seq-2026.1",
+    )
+
+    payload = build_data_provenance(cfg)
+
+    assert payload["dataset_version"] == "circle-seq-2026.1"
+
+
+def test_build_data_provenance_without_a_dataset_version(tmp_path: Path) -> None:
+    payload = build_data_provenance(_data_config(tmp_path))
+
+    assert payload["dataset_version"] is None

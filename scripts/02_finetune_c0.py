@@ -21,7 +21,7 @@ from darwin_ann.model import build_c0, finetune_c0
 from darwin_ann.provenance import build_data_provenance
 from darwin_ann.reproducibility import set_global_seed
 from darwin_ann.runs import run_dir
-from darwin_ann.tokenization import build_tokenizer
+from darwin_ann.tokenization import build_tokenizer, token_space_for
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
 
     splits = load_splits(app.data)
     tokenizer = build_tokenizer(app.model)
+    token_space = token_space_for(
+        tokenizer,
+        model_id=app.model.model_id,
+        revision=app.model.revision,
+    )
     loaders = build_dataloaders(splits, tokenizer, app.data)
     model = build_c0(app.model)
 
@@ -54,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         app_config=app,
         test_loader=loaders["test"],
         data_info=build_data_provenance(app.data),
+        token_space=token_space,
     )
 
     metrics_path = directory / "metrics.json"

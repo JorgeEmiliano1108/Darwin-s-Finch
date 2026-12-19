@@ -24,7 +24,8 @@ from torch.utils.data import DataLoader
 
 from darwin_ann.artifacts import sha256_file, write_once_json, write_once_yaml
 from darwin_ann.config import AppConfig, ModelConfig, PlasticityConfig, TrainConfig
-from darwin_ann.model import build_c0, evaluate
+from darwin_ann.evaluation import evaluate
+from darwin_ann.model import build_c0
 from darwin_ann.plasticity import C1Result, build_c1, save_masks, wrap_with_masks
 from darwin_ann.provenance import (
     C1_SCHEMA_VERSION,

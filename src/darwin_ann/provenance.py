@@ -77,6 +77,7 @@ def build_data_provenance(data: DataConfig) -> dict[str, object]:
         "processed_sha256": sha256_path(data.processed_path),
         "splits_dir": str(splits_dir),
         "splits_manifest_sha256": sha256_path(manifest),
+        "dataset_version": data.dataset_version,
         "split_sha256": {
             name: sha256_path(splits_dir / f"{name}.parquet") for name in ("train", "val", "test")
         },

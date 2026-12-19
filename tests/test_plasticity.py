@@ -14,6 +14,7 @@ from darwin_ann.config import ModelConfig, PlasticityConfig
 from darwin_ann.model import build_c0
 from darwin_ann.plasticity import (
     MaskedLinear,
+    apply_homeostasis,
     apply_structural_pruning,
     apply_synaptic_diversity,
     build_c1,
@@ -205,3 +206,71 @@ def test_pruning_uses_a_copy_not_the_caller_model() -> None:
 
     assert torch.equal(model.encoder.weight, snapshot.encoder.weight)
     assert torch.equal(model.classifier.weight, snapshot.classifier.weight)
+
+
+def _batch() -> dict[str, torch.Tensor]:
+    return {
+        "input_ids": torch.tensor([[1, 2, 3, 4], [4, 3, 2, 1], [1, 1, 2, 2], [3, 3, 4, 4]]),
+        "attention_mask": torch.ones(4, 4, dtype=torch.long),
+        "labels": torch.tensor([0, 1, 0, 1]),
+    }
+
+
+def test_homeostasis_is_a_noop_at_zero() -> None:
+    model = _mock_model().eval()
+    batch = _batch()
+    with torch.no_grad():
+        before = model(**batch).logits
+
+    result = apply_homeostasis(model, coefficient=0.0)
+
+    assert result.layers
+    with torch.no_grad():
+        after = result.model(**batch).logits
+    assert torch.allclose(before, after)
+    assert result.observed
+
+
+def test_homeostasis_changes_activations_without_mutating_the_input() -> None:
+    model = _mock_model().eval()
+    batch = _batch()
+    with torch.no_grad():
+        before = model(**batch).logits
+
+    result = apply_homeostasis(model, coefficient=0.9)
+
+    with torch.no_grad():
+        after = result.model(**batch).logits
+        again = model(**batch).logits
+    assert not torch.allclose(before, after)
+    assert torch.allclose(before, again)
+
+
+def test_homeostasis_is_deterministic() -> None:
+    model = _mock_model().eval()
+    batch = _batch()
+    first = apply_homeostasis(model, coefficient=0.5)
+    second = apply_homeostasis(model, coefficient=0.5)
+
+    with torch.no_grad():
+        assert torch.equal(first.model(**batch).logits, second.model(**batch).logits)
+    assert first.observed == second.observed
+
+
+def test_homeostasis_rejects_invalid_parameters() -> None:
+    model = _mock_model()
+
+    with pytest.raises(ValueError, match="coefficient"):
+        apply_homeostasis(model, coefficient=1.5)
+    with pytest.raises(ValueError, match="target_variance"):
+        apply_homeostasis(model, target_variance=0.0)
+
+
+def test_build_c1_includes_homeostasis_when_configured() -> None:
+    cfg = PlasticityConfig(homeostasis=True, homeostasis_coefficient=0.2)
+
+    result = build_c1(_mock_model(), cfg, seed=0)
+
+    assert result.homeostasis is not None
+    assert result.homeostasis.layers
+    assert result.homeostasis.coefficient == pytest.approx(0.2)

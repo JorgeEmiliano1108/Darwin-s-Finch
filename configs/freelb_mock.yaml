@@ -1,0 +1,10 @@
+defaults:
+  - c0_mock
+
+exp_id: EXP-FREELB-MOCK
+
+training:
+  adversarial: true
+  adv_attack: freelb
+  adv_epsilon: 0.01
+  adv_steps: 3

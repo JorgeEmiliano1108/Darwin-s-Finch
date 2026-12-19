@@ -18,9 +18,10 @@ from torch.utils.data import DataLoader
 from transformers import get_linear_schedule_with_warmup
 
 from darwin_ann.artifacts import write_once_json, write_once_yaml
+from darwin_ann.attack import adversarial_input_ids, free_adversarial_tokens
 from darwin_ann.config import AppConfig, TrainConfig
 from darwin_ann.device import batch_to_device, resolve_device
-from darwin_ann.model import evaluate
+from darwin_ann.evaluation import evaluate
 from darwin_ann.reproducibility import set_global_seed
 from darwin_ann.runs import (
     build_run_manifest,
@@ -29,6 +30,7 @@ from darwin_ann.runs import (
     write_metrics,
     write_run_manifest,
 )
+from darwin_ann.tokenization import TokenSpace
 
 
 def finetune_c0(
@@ -42,6 +44,7 @@ def finetune_c0(
     data_info: dict[str, Any] | None = None,
     checkpoint_hook: Callable[[Path], None] | None = None,
     training_extra: dict[str, Any] | None = None,
+    token_space: TokenSpace | None = None,
 ) -> Path:
     """Fine-tune a classifier with early stopping on validation AUC.
 
@@ -52,6 +55,8 @@ def finetune_c0(
 
     if len(train_loader) == 0:
         raise ValueError("train_loader no contiene batches")
+    if cfg.adversarial and token_space is None:
+        raise ValueError("token_space es obligatorio cuando adversarial=True")
 
     set_global_seed(cfg.seed)
     device = resolve_device(cfg.device)
@@ -85,6 +90,8 @@ def finetune_c0(
     )
 
     use_amp = cfg.use_amp and device.type == "cuda"
+    if cfg.sam and use_amp:
+        raise ValueError("SAM no está soportado con AMP; usa use_amp: false")
     amp_dtype = torch.float16
     if use_amp and torch.cuda.is_bf16_supported():
         amp_dtype = torch.bfloat16
@@ -108,6 +115,8 @@ def finetune_c0(
             grad_clip=cfg.grad_clip,
             use_amp=use_amp,
             amp_dtype=amp_dtype,
+            cfg=cfg,
+            token_space=token_space,
         )
         val_result = evaluate(model, val_loader, device)
 
@@ -192,6 +201,8 @@ def _train_one_epoch(
     grad_clip: float,
     use_amp: bool,
     amp_dtype: torch.dtype,
+    cfg: TrainConfig,
+    token_space: TokenSpace | None,
 ) -> float:
     model.train()
     total_loss = 0.0
@@ -199,35 +210,194 @@ def _train_one_epoch(
 
     for batch in loader:
         input_ids, attention_mask, labels = batch_to_device(batch, device)
+        variants = _adversarial_variants(
+            model, input_ids, attention_mask, labels, cfg, token_space, device
+        )
+        model.train()
+
         optimizer.zero_grad(set_to_none=True)
+        batch_loss = _accumulate_gradients(
+            model,
+            variants,
+            input_ids,
+            attention_mask,
+            labels,
+            cfg,
+            scaler,
+            use_amp,
+            amp_dtype,
+            device,
+        )
 
-        with _autocast(use_amp, amp_dtype):
-            outputs = model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                labels=labels,
+        if cfg.sam:
+            perturbation = _sam_perturb(model, cfg.sam_rho)
+            optimizer.zero_grad(set_to_none=True)
+            _accumulate_gradients(
+                model,
+                variants,
+                input_ids,
+                attention_mask,
+                labels,
+                cfg,
+                scaler,
+                use_amp,
+                amp_dtype,
+                device,
             )
-            loss = outputs.loss
-            if loss is None:
-                loss = F.cross_entropy(outputs.logits, labels)
-
-        if scaler is not None:
-            scaler.scale(loss).backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
+            _sam_restore(model, perturbation)
+        elif scaler is not None:
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             scaler.step(optimizer)
             scaler.update()
         else:
-            loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
 
         scheduler.step()
         batch_size = int(labels.size(0))
-        total_loss += float(loss.detach().item()) * batch_size
+        total_loss += batch_loss * batch_size
         total_examples += batch_size
 
     return total_loss / max(total_examples, 1)
+
+
+def _adversarial_variants(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    cfg: TrainConfig,
+    token_space: TokenSpace | None,
+    device: torch.device,
+) -> tuple[torch.Tensor, ...]:
+    """Return the adversarial views used by one optimizer step."""
+
+    if not cfg.adversarial:
+        return (input_ids,)
+    if token_space is None:
+        raise ValueError("token_space es obligatorio cuando adversarial=True")
+    if cfg.adv_attack == "freelb":
+        return free_adversarial_tokens(
+            model,
+            input_ids,
+            attention_mask,
+            labels,
+            token_space,
+            epsilon=cfg.adv_epsilon,
+            steps=cfg.adv_steps,
+            seed=cfg.seed,
+            device=device,
+        )
+    attack = "pgd" if cfg.adv_attack == "adfar" else cfg.adv_attack
+    iterations = cfg.adv_iterations if attack == "pgd" else 1
+    return (
+        adversarial_input_ids(
+            model,
+            input_ids,
+            attention_mask,
+            labels,
+            token_space,
+            attack=attack,
+            epsilon=cfg.adv_epsilon,
+            iterations=iterations,
+            device=device,
+        ),
+    )
+
+
+def _accumulate_gradients(
+    model: nn.Module,
+    variants: tuple[torch.Tensor, ...],
+    clean_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    cfg: TrainConfig,
+    scaler: torch.amp.GradScaler | None,
+    use_amp: bool,
+    amp_dtype: torch.dtype,
+    device: torch.device,
+) -> float:
+    """Backprop the mean loss of every variant and return its value."""
+
+    total = 0.0
+    for adversarial in variants:
+        adversarial = adversarial.to(device)
+        with _autocast(use_amp, amp_dtype):
+            loss = _variant_loss(model, adversarial, clean_ids, attention_mask, labels, cfg)
+        scaled = loss / len(variants)
+        if scaler is not None:
+            scaler.scale(scaled).backward()
+        else:
+            scaled.backward()
+        total += float(loss.detach().item())
+    return total / len(variants)
+
+
+def _variant_loss(
+    model: nn.Module,
+    adversarial: torch.Tensor,
+    clean_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    labels: torch.Tensor,
+    cfg: TrainConfig,
+) -> torch.Tensor:
+    outputs = model(input_ids=adversarial, attention_mask=attention_mask, labels=labels)
+    loss = outputs.loss
+    if loss is None:
+        loss = F.cross_entropy(outputs.logits, labels)
+    if cfg.adversarial and cfg.adv_attack == "adfar":
+        clean_outputs = model(input_ids=clean_ids, attention_mask=attention_mask, labels=labels)
+        clean_loss = clean_outputs.loss
+        if clean_loss is None:
+            clean_loss = F.cross_entropy(clean_outputs.logits, labels)
+        loss = clean_loss + cfg.adv_beta * _feature_scatter(clean_outputs, outputs)
+    return loss
+
+
+def _feature_scatter(clean_outputs: Any, adversarial_outputs: Any) -> torch.Tensor:
+    """Return one minus the mean cosine similarity between feature vectors."""
+
+    clean = _representations(clean_outputs)
+    adversarial = _representations(adversarial_outputs)
+    return 1.0 - F.cosine_similarity(clean, adversarial, dim=-1).mean()
+
+
+def _representations(outputs: Any) -> torch.Tensor:
+    hidden = getattr(outputs, "hidden_states", None)
+    if hidden:
+        return hidden[-1].mean(dim=1)
+    return outputs.logits
+
+
+def _sam_perturb(model: nn.Module, rho: float) -> dict[str, torch.Tensor]:
+    """Move the weights to the worst point of the current loss landscape."""
+
+    gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
+    if not gradients:
+        return {}
+    norm = torch.linalg.vector_norm(torch.stack([gradient.norm(2) for gradient in gradients]), 2)
+    if not torch.isfinite(norm) or float(norm) == 0.0:
+        return {}
+    scale = rho / (float(norm) + 1e-12)
+    perturbation: dict[str, torch.Tensor] = {}
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if parameter.grad is None:
+                continue
+            step = parameter.grad * scale
+            perturbation[name] = step.detach().clone()
+            parameter.add_(step)
+    return perturbation
+
+
+def _sam_restore(model: nn.Module, perturbation: dict[str, torch.Tensor]) -> None:
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name in perturbation:
+                parameter.sub_(perturbation[name])
 
 
 def _autocast(use_amp: bool, amp_dtype: torch.dtype) -> Any:
@@ -314,6 +484,14 @@ def _write_run_artifacts(
             "min_delta": cfg.min_delta,
             "grad_clip": cfg.grad_clip,
             "use_amp": use_amp,
+            "adversarial": cfg.adversarial,
+            "adv_attack": cfg.adv_attack if cfg.adversarial else None,
+            "adv_epsilon": cfg.adv_epsilon if cfg.adversarial else None,
+            "adv_iterations": cfg.adv_iterations if cfg.adversarial else None,
+            "adv_steps": cfg.adv_steps if cfg.adversarial else None,
+            "adv_beta": cfg.adv_beta if cfg.adversarial else None,
+            "sam": cfg.sam,
+            "sam_rho": cfg.sam_rho if cfg.sam else None,
             **(training_extra or {}),
         },
         metrics=metrics_payload,
