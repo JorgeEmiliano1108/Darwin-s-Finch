@@ -52,6 +52,15 @@ A reader of the tracking table alone could not see either fact.
    seam in `model.py` (mock pooled features and the HF pooler) plus a
    detector fitted on validation features, which is the next slice.
 
+   *Addendum 2 (2026-12-20).* C1.2 is now wired the same way:
+   `extract_features` exposes pooled features through two adapters (the
+   mock's `pooled_features` and the HF base model, whose remote code returns
+   plain tuples on DNABERT-2), `selective_tta_batch` adapts one bounded
+   temperature per flagged row, and `build_adapted_metrics_records` fits the
+   detector on validation features from the run manifest. Measured on the
+   collapsed C1.1 it changes nothing (delta AUC identical), which is the
+   honest result for that base model.
+
 ## Consequences
 
 - T-705 numbers must be read with coverage 4,080/6,710: Delta AUC 0.0386 and

@@ -172,8 +172,9 @@
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
 - `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s) y el
-  2026-12-19 (1 test, 18.46 s); el 2026-12-20 pasó tres veces (37.54 s,
-  38.45 s y 37.77 s). La ejecución vigente es la del 2026-12-20.
+  2026-12-19 (1 test, 18.46 s); el 2026-12-20 pasó cuatro veces (37.54 s,
+  38.45 s, 37.77 s y 38.35 s), incluida la aserción del seam de features HF.
+  La ejecución vigente es la del 2026-12-20.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
@@ -342,6 +343,36 @@ vive en `TASK.md`; aquí no se repite.
   pooler de HF) y ajustar `MahalanobisDetector` sobre features de validación
   (nunca de test); es la siguiente rebanada. `adaptation.py` sigue siendo un
   módulo puro probado, sin consumidor en el pipeline. H1–H3 continúan `N/E`.
+
+## Mantenimiento 2026-12-20 (T-706 cerrada: C1.2 cableado y medido)
+
+- **Seam de features (`model.extract_features`).** Dos adaptadores reales:
+  el mock expone `pooled_features` (su `forward` lo reutiliza; sin duplicar el
+  tronco) y los clasificadores HF usan el pooler de su modelo base o la media
+  enmascarada del último estado oculto. El código remoto de DNABERT-2 devuelve
+  tuplas planas, no `ModelOutput`: el adaptador acepta ambas formas (prueba
+  unitaria con base falsa y aserción en la lane `slow` real). `predict_logits`
+  y `extract_features` comparten `_eval_batches` (eval + no-grad + lotes).
+- **`adaptation.selective_tta_batch`.** Una temperatura acotada por ejemplo
+  con un paso de entropía vectorizado por fila; las filas no activadas quedan
+  byte a byte intactas con T=1.0. La validación de parámetros se comparte con
+  `one_step_tta` (`_validate_tta_params`).
+- **`metrics_report.build_adapted_metrics_records` + `scripts/05 --adapt`.**
+  Ajusta `MahalanobisDetector` sobre features de **validación** (loader de
+  referencia inyectable o el declarado en `config.data` del manifiesto; nunca
+  test) y evalúa con `evaluate_adapted_on_c0_attacks`. Las filas declaran
+  fracciones OOD/activadas y temperaturas medias. Suite: **449 rápidas + 1
+  slow**, cobertura **89.25 %**, tracking `--check` en exit 0.
+- **C1.2 real sobre C1.1** (3m03s): AUC 0.5212, ΔAUC **−0.0672** idéntico al
+  C1.1 sin adaptar, OOD limpio 6.74 % / adversarial 4.87 %, temperaturas
+  medias ≈1.0, `sanity_passed=false`. El TTA selectivo no rescata al modelo
+  colapsado; se reporta tal cual.
+- **Cierre de T-706.** Las cuatro variantes (C1.0, C1.1, C1.2, C1.3-ensemble)
+  están medidas sobre los artefactos FGSM de C0 con IC agrupados
+  (`n_groups=2`). Veredicto provisional con una semilla/fold: ninguna mejora
+  a C0 ni en AUC limpia ni en ΔAUC, así que H1/H2 quedan **no apoyadas** a
+  escala tracer y continúan `N/E` para la matriz definitiva (T-701). SAM
+  sigue sin medirse.
 
 ## Verificación
 

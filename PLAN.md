@@ -5,9 +5,9 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-20**: `443 passed, 1 deselected`,
-> cobertura 89.40 %, `ruff check` y `ruff format --check` limpios, lane `slow`
-> de DNABERT-2 re-ejecutada (1 test, 37.77 s) y auditoría de dependencias con
+> Línea base verificada el **2026-12-20**: `449 passed, 1 deselected`,
+> cobertura 89.25 %, `ruff check` y `ruff format --check` limpios, lane `slow`
+> de DNABERT-2 re-ejecutada (1 test, 38.35 s) y auditoría de dependencias con
 > 6 avisos permitidos por la allowlist fechada.
 
 ---
@@ -50,7 +50,7 @@ se referencia solo como tarea de cierre (T-702b).
 | Cobertura | `pytest --cov=darwin_ann --cov-fail-under=80` | **89.39 %** total (umbral 80 %) |
 | Evidencia sintética | `results/runs/EXP-MOCK-001/` | AUC 0.380, exactitud 0.400, pérdida 0.700, n=20; sin validez biológica |
 
-Tamaño actual: **10 157** líneas en `src/darwin_ann/`, 33 módulos fuente, 24 ADR
+Tamaño actual: **10 766** líneas en `src/darwin_ann/`, 33 módulos fuente, 24 ADR
 (`docs/adr/0001`–`0021`), 13 scripts y 32 archivos de test.
 
 Lo anterior es lo que está **probado**. Todo lo demás en este plan es una
