@@ -1,0 +1,17 @@
+defaults:
+  - c0_dnabert2_trace
+
+# T-706: C1.0 = pruning + synaptic diversity, recovery 1 epoch (ADR-0018).
+exp_id: EXP-C1.0-REAL-TRACE
+
+plasticity:
+  sparsity: 0.30
+  schedule: magnitude
+  noise_std: 0.01
+  mask_ratio: 0.1
+  recovery_epochs: 1
+  source_exp_id: EXP-REAL-TRACE
+  homeostasis: false
+
+training:
+  weights_dir: models/c1

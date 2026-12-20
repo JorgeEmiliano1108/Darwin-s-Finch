@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-20.
+> Última actualización: 2026-12-20 (T-706 parcial).
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
 > extremo con los scripts 01→13, la suite rápida es determinista y sin red, y
@@ -172,8 +172,8 @@
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
 - `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s), de nuevo
-  el 2026-12-19 (1 test, 18.46 s) y el 2026-12-20 (1 test, 37.54 s). La
-  ejecución vigente es la del 2026-12-20.
+  el 2026-12-19 (1 test, 18.46 s) y el 2026-12-20 (dos veces: 37.54 s y
+  38.45 s). La ejecución vigente es la del 2026-12-20.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
@@ -281,6 +281,40 @@ vive en `TASK.md`; aquí no se repite.
   `results/legacy/metrics-before-clean-row-fix-20261220` (ignorado).
 - **Tracking:** `ARCHITECTURE.md` regenerado y `06_update_tracking.py --check`
   en exit 0 con 1 fila limpia y 6 filas FGSM.
+
+## Mantenimiento 2026-12-20 (T-706 parcial: C1.0/C1.1 reales)
+
+- **Decisiones ADR-0024.** El espacio de tokens se mantiene de una sola base
+  (ADR-0010); cada fila FGSM declara `attack_coverage` (en los runs reales,
+  4,080/6,710 ejemplos modificados, fracción 0.6080) y cada fila de métricas
+  declara `n_positive`, aciertos limpios por clase y AUPRC limpia/adversarial.
+  Sin ajuste de umbral en test y sin cambiar el gate de sanidad pre-registrado.
+- **Bug de persistencia corregido (TDD).** La homeóstasis no se escribía en
+  `plasticity.json` y `load_c1` no reaplicaba los hooks: un C1.1 recargado se
+  comportaba como C1.0. Ahora el sidecar declara `homeostasis`, coeficiente y
+  objetivos, `provenance` los valida fail-closed (`invalid_c1_sidecar`) y
+  `load_c1` reaplica `apply_homeostasis`. Los sidecars legados sin los campos
+  cargan como `homeostasis=False`. Suite: 438 rápidas + 1 slow, cobertura
+  89.35 %, auditoría con exit 0.
+- **C1.0 real** (`EXP-C1.0-REAL-TRACE`, poda 30 % + diversidad, recuperación
+  1 época en 6m00s): AUC limpia de test **0.7807** < C0 0.8189 (no gana AUC
+  limpia, por construcción), FGSM ΔAUC **0.0433**, AUPRC limpia **0.01041**
+  (prevalencia 0.00358), `sanity_passed=true`, IC agrupados `n_groups=2`.
+- **C1.1 real** (`EXP-C1.1-REAL-TRACE`, + homeóstasis λ=0.1, 6m28s): AUC
+  limpia **0.5212** en `metrics_report` (0.5311 en el `metrics.json` del run;
+  los hooks normalizan estadísticas por batch, así que el valor depende del
+  orden/composición del lote), FGSM ΔAUC **−0.0672**, AUPRC **0.00512**,
+  `sanity_passed=false`. Queda **excluido de la matriz** según `PLAN.md`
+  §12.9; sus filas son evidencia del fallo, no un resultado de robustez.
+- **Lectura honesta.** Los tres modelos predijeron correctamente **0/24**
+  positivos: ASR 0.0 se refiere a verdaderos negativos y ΔAUC describe un
+  ataque de un token sobre el 60.8 % del split. H1/H2 siguen en `N/E`.
+- **Pendiente en T-706:** `adaptation.py` (TTA/OOD) y `ensemble.py` son módulos
+  puros sin consumidor en `metrics_report`; C1.2 y C1.3 quedan `N/E` hasta
+  cablear su evaluación (siguiente rebanada). SAM sigue sin medirse.
+- **Artefactos:** las métricas previas se conservaron en
+  `results/legacy/metrics-v1-20261220` (ignorado); el directorio vigente trae
+  12 filas (3 modelos × limpia + 3 ε) y el tracking regenerado pasa `--check`.
 
 ## Verificación
 

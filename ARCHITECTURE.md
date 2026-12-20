@@ -826,10 +826,15 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 <!-- TRACKING:START -->
 | ID Experimento | Modelo (C0/C1) | Ataque (None/FGSM/PGD) | Epsilon | Iteraciones | Clean AUC | ASR | Delta AUC | Estado (Pendiente/En curso/Completado) |
 |---|---|---|---|---|---|---|---|---|
+| EXP-C1.0-REAL-TRACE | C1 | None | 0 | 0 | 0.781 | 0.000 | 0.000 | Completado |
+| EXP-C1.0-REAL-TRACE-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.781 | 0.000 | 0.043 | Completado |
+| EXP-C1.0-REAL-TRACE-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.781 | 0.000 | 0.043 | Completado |
+| EXP-C1.0-REAL-TRACE-FGSM-e0.5-i1 | C1 | FGSM | 0.5 | 1 | 0.781 | 0.000 | 0.043 | Completado |
+| EXP-C1.1-REAL-TRACE | C1 | None | 0 | 0 | 0.521 | 0.000 | 0.000 | Completado |
+| EXP-C1.1-REAL-TRACE-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.521 | 0.000 | -0.067 | Completado |
+| EXP-C1.1-REAL-TRACE-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.521 | 0.000 | -0.067 | Completado |
+| EXP-C1.1-REAL-TRACE-FGSM-e0.5-i1 | C1 | FGSM | 0.5 | 1 | 0.521 | 0.000 | -0.067 | Completado |
 | EXP-REAL-TRACE | C0 | None | 0 | 0 | 0.819 | 0.000 | 0.000 | Completado |
-| EXP-REAL-TRACE-FGSM-e0.01-i1 | C0 | FGSM | 0.01 | 1 | 0.819 | 0.000 | 0.039 | Completado |
-| EXP-REAL-TRACE-FGSM-e0.05-i1 | C0 | FGSM | 0.05 | 1 | 0.819 | 0.000 | 0.039 | Completado |
-| EXP-REAL-TRACE-FGSM-e0.1-i1 | C0 | FGSM | 0.1 | 1 | 0.819 | 0.000 | 0.039 | Completado |
 | EXP-REAL-TRACE-FGSM-e0.2-i1 | C0 | FGSM | 0.2 | 1 | 0.819 | 0.000 | 0.039 | Completado |
 | EXP-REAL-TRACE-FGSM-e0.3-i1 | C0 | FGSM | 0.3 | 1 | 0.819 | 0.000 | 0.039 | Completado |
 | EXP-REAL-TRACE-FGSM-e0.5-i1 | C0 | FGSM | 0.5 | 1 | 0.819 | 0.000 | 0.039 | Completado |

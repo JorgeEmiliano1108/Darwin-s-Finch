@@ -5,9 +5,9 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-20**: `435 passed, 1 deselected`,
-> cobertura 89.38 %, `ruff check` y `ruff format --check` limpios, lane `slow`
-> de DNABERT-2 re-ejecutada (1 test, 37.54 s) y auditoría de dependencias con
+> Línea base verificada el **2026-12-20**: `438 passed, 1 deselected`,
+> cobertura 89.35 %, `ruff check` y `ruff format --check` limpios, lane `slow`
+> de DNABERT-2 re-ejecutada (1 test, 38.45 s) y auditoría de dependencias con
 > 6 avisos permitidos por la allowlist fechada.
 
 ---
@@ -50,7 +50,7 @@ se referencia solo como tarea de cierre (T-702b).
 | Cobertura | `pytest --cov=darwin_ann --cov-fail-under=80` | **89.39 %** total (umbral 80 %) |
 | Evidencia sintética | `results/runs/EXP-MOCK-001/` | AUC 0.380, exactitud 0.400, pérdida 0.700, n=20; sin validez biológica |
 
-Tamaño actual: **9 001** líneas en `src/darwin_ann/`, 32 módulos fuente, 22 ADR
+Tamaño actual: **10 157** líneas en `src/darwin_ann/`, 33 módulos fuente, 24 ADR
 (`docs/adr/0001`–`0021`), 13 scripts y 32 archivos de test.
 
 Lo anterior es lo que está **probado**. Todo lo demás en este plan es una
@@ -201,7 +201,7 @@ falta verificación), **Pendiente** (no existe), **Fuera de alcance** (declarado
 | 10 | MLOps y model governance | Model Cards (Mitchell et al., 2019); Datasheets (Gebru et al., 2021) | Manifiestos y tracking por marcadores; no hay model card automatizada, dataset card ni registro de experimentos más allá de JSON | **Parcial** |
 | 11 | Datos y privacidad | GDPR art. 9; LFPDPPP | Extracto CIRCLE-Seq real no versionado; `data/` ignorado; dataset card (`docs/DATASET.md`), DPIA (firmada solo por el estudiante) e inventario de licencias (SBOM) presentes | **Parcial**: revisión institucional `[PENDIENTE: ITI]` |
 | 12 | Gobernanza de IA | NIST AI RMF 1.0; ISO/IEC 42001; EU AI Act | Gap assessment en `docs/CLASSIFICATION_MEMO.md` y en la tesis; el repo no afirma conformidad | **Parcial** (declarado) |
-| 13 | Documentación viva | ADR (Nygard); `CONTEXT.md`; `STATUS.md` | 22 ADR, glosario y estado alineados (T-002/T-003/T-004) | **Adoptado** |
+| 13 | Documentación viva | ADR (Nygard); `CONTEXT.md`; `STATUS.md` | 24 ADR, glosario y estado alineados (T-002/T-003/T-004) | **Adoptado** |
 | 14 | Evaluación estadística | IC, corrección múltiple, pre-registro | Bootstrap de ASR/ΔAUC, K-fold agrupado, Holm-Bonferroni, AUPRC/ECE y runner multi-semilla implementados; falta ejecución real | **Implementado**, sin resultados reales |
 
 **Lectura de conjunto:** el proyecto es fuerte en lo que un revisor de ingeniería
@@ -418,8 +418,12 @@ tiempo supuesto.
 - **Medición S9a (2026-12-20):** C0 real con 5 épocas = 22 min 48 s de pared
   (0.38 GPU-h); FGSM con 3 epsilon = 3 min 22 s (0.056 GPU-h); métricas ≈ 1 min
   47 s. La hipótesis de 10 min queda sustituida por ≈ 0.44 GPU-h por trial C0
-  con un manifiesto de ataque. SAM y C1 con recovery siguen sin medirse, así que
-  T-701 debe recalcular la aritmética con estos valores antes de lanzar S9c.
+  con un manifiesto de ataque. SAM sigue sin medirse; T-701 debe recalcular la
+  aritmética con estos valores antes de lanzar S9c.
+- **Medición S9b parcial (2026-12-20):** C1.0 y C1.1 reales con recuperación de
+  1 época = 6m00s y 6m28s de pared (≈0.10 GPU-h cada uno en VRAM de 6 GB,
+  batch 32). C1.1 no superó el gate de sanidad y queda fuera de la matriz; su
+  coste no debe extrapolarse a variantes sanas sin remediar la homeóstasis.
 
 ### 12.6 Preflight obligatorio de S9a
 

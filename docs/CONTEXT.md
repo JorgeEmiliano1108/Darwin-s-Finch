@@ -173,6 +173,15 @@ Error de calibración con bins de igual ancho sobre la confianza (máxima probab
 **Recall @ FPR**
 TPR interpolado sobre la curva ROC en una tasa de falsos positivos fijada (por defecto 1 %). Cuantifica cuántos off-target se detectan cuando solo se tolera un 1 % de falsos positivos.
 
+**Attack coverage**
+Fracción de ejemplos del split que el ataque realmente modificó dentro de la
+máscara de atención, con su conteo de tokens cambiados. Bajo el espacio de
+tokens de una sola base (ADR-0010) muchos ejemplos no admiten sustitución; una
+cobertura baja se reporta como límite del ataque, nunca como robustez
+(ADR-0024). Cada fila de métricas declara además `n_positive` y el desglose de
+aciertos limpios por clase, porque con prevalencia positiva de 0.358 % la
+accuracy y el denominador de ASR se dominan por verdaderos negativos.
+
 **Temperature scaling**
 Calibración post-hoc que divide los logits por un único escalar `T > 0` ajustado por máxima verosimilitud en validación. No cambia el ranking ni las predicciones; solo la confianza. Se evalúa en test, nunca se ajusta en test.
 

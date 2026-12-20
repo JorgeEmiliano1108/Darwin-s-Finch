@@ -1,0 +1,9 @@
+defaults:
+  - c1_0_real_trace
+
+# T-706: C1.1 = C1.0 + homeostasis (ADR-0018, persistence in ADR-0024).
+exp_id: EXP-C1.1-REAL-TRACE
+
+plasticity:
+  homeostasis: true
+  homeostasis_coefficient: 0.1
