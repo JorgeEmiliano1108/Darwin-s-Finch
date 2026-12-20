@@ -167,6 +167,49 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert records[0]["sanity_passed"] is (records[0]["sanity_margin"] >= 0)
 
 
+def test_two_attack_manifests_share_the_clean_metrics_row(tmp_path: Path) -> None:
+    manifest_path, first_attack_path, _, model, model_hash = _c0_fixture(tmp_path)
+    tokenizer = CharTokenizer()
+    results_dir = tmp_path / "results" / "adversarial"
+    context = AttackContext(
+        model=model,
+        token_space=token_space_for(tokenizer),
+        model_hash=model_hash,
+        split_hash="split-hash",
+        max_length=30,
+        exp_id="EXP-C0-FGSM-2",
+        source_exp_id="EXP-C0",
+        results_dir=results_dir,
+    )
+    attack = run_attack(
+        _loader(tokenizer),
+        context,
+        attack="fgsm",
+        epsilon=0.05,
+        iterations=1,
+        seed=7,
+    )
+    second_attack_path = write_attack_run_manifest(
+        results_dir,
+        exp_id="EXP-C0-FGSM-2",
+        source_exp_id="EXP-C0",
+        model_hash=model_hash,
+        split_hash="split-hash",
+        runs=[attack.summary()],
+    )
+
+    first = build_metrics_records(manifest_path, first_attack_path)
+    second = build_metrics_records(manifest_path, second_attack_path)
+
+    assert first[0]["attack"] == "None"
+    assert second[0]["attack"] == "None"
+    assert first[0] == second[0]
+    write_metrics_records(first, tmp_path / "metrics")
+    write_metrics_records(second, tmp_path / "metrics")
+    assert (tmp_path / "metrics" / "EXP-C0.json").exists()
+    assert (tmp_path / "metrics" / f"{metric_id('EXP-C0', 'fgsm', 0.05, 1)}.json").exists()
+
+
 def test_metrics_files_are_write_once_and_idempotent(tmp_path: Path) -> None:
     manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
     records = build_metrics_records(manifest_path, attack_path)

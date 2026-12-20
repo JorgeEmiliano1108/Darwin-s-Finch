@@ -184,6 +184,8 @@ def _evaluate_records(
         **common,
         "exp_id": manifest["exp_id"],
         "attack": "None",
+        # A clean row belongs to the model run, not to one attack manifest.
+        "attack_manifest": None,
         "epsilon": 0.0,
         "iterations": 0,
         "clean_auc": clean_auc,
@@ -275,6 +277,7 @@ def _invalid_records(
             **base,
             "exp_id": manifest["exp_id"],
             "attack": "None",
+            "attack_manifest": None,
             "epsilon": 0.0,
             "iterations": 0,
         }
