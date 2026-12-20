@@ -5,9 +5,10 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-19**: `419 passed, 1 deselected`,
-> `ruff check` y `ruff format --check` limpios, y lane `slow` de DNABERT-2
-> re-ejecutada (1 test, 18.46 s).
+> Línea base verificada el **2026-12-20**: `435 passed, 1 deselected`,
+> cobertura 89.38 %, `ruff check` y `ruff format --check` limpios, lane `slow`
+> de DNABERT-2 re-ejecutada (1 test, 37.54 s) y auditoría de dependencias con
+> 6 avisos permitidos por la allowlist fechada.
 
 ---
 
@@ -414,6 +415,11 @@ tiempo supuesto.
 - Reserva para ablaciones DP5: 15 h.
 - **Total ≈ 50 h** sobre 60–80. Si `t_trial` medido es 20 min, el total ronda 80 h
   y se aplica la regla de reducción: **5 semillas**, nunca menos honestidad.
+- **Medición S9a (2026-12-20):** C0 real con 5 épocas = 22 min 48 s de pared
+  (0.38 GPU-h); FGSM con 3 epsilon = 3 min 22 s (0.056 GPU-h); métricas ≈ 1 min
+  47 s. La hipótesis de 10 min queda sustituida por ≈ 0.44 GPU-h por trial C0
+  con un manifiesto de ataque. SAM y C1 con recovery siguen sin medirse, así que
+  T-701 debe recalcular la aritmética con estos valores antes de lanzar S9c.
 
 ### 12.6 Preflight obligatorio de S9a
 
@@ -426,10 +432,11 @@ tiempo supuesto.
 
 ### 12.7 Decisiones de prueba (tdd)
 
-Sonda de batch/VRAM ya medida; reanudación de matriz y propagación de IDs de
-grupo a `metrics_report` implementadas con pruebas de contrato. Queda pendiente
-un test de comportamiento por cada implementación nueva que fuerce la
-ejecución real; nunca tests en bloque.
+Sonda de batch/VRAM, reanudación de matriz, propagación de IDs de grupo a
+`metrics_report` y separación de la fila limpia respecto del manifiesto de
+ataque implementadas con pruebas de contrato. Queda pendiente un test de
+comportamiento por cada implementación nueva que fuerce la ejecución real;
+nunca tests en bloque.
 
 ### 12.8 Fuera de alcance
 

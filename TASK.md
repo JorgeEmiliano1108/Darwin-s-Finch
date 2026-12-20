@@ -7,7 +7,7 @@
 > Leyenda: `[x]` cerrada · `[ ]` pendiente · `[~]` en curso · `[!]` bloqueada.
 > Tipo: **AFK** (sin intervención humana) · **HITL** (requiere decisión, acceso o firma).
 
-**Resumen:** 48 tareas · 40 cerradas · 5 pendientes · 3 en curso (T-602, T-702a, T-705) · de las pendientes, 5 bloqueadas por resultados o entrega (T-701, T-702b, T-703, T-704, T-706).
+**Resumen:** 48 tareas · 41 cerradas · 5 pendientes · 2 en curso (T-602, T-702a) · T-706 queda desbloqueada por T-705; de las pendientes, 4 siguen bloqueadas por resultados o entrega (T-701, T-702b, T-703, T-704).
 
 ---
 
@@ -252,10 +252,10 @@ Cerradas también por evidencia, no por fase:
 Corte vertical documentado en `PLAN.md` §12. Sin estas tareas no hay resultados
 biológicos: H1–H3 siguen en `N/E`.
 
-- [ ] **T-705 · Tracer bullet real (1 semilla, 1 fold, C0 + FGSM)** `HITL` · depende: T-104, T-112
+- [x] **T-705 · Tracer bullet real (1 semilla, 1 fold, C0 + FGSM)** `HITL` · depende: T-104, T-112
   - Aceptación: run real `EXP-REAL-TRACE` con procedencia verificada, gate de sanidad superado (`clean_auc_c0 >= max(0.55, random_auc + 0.05)`) y `t_trial` medido y registrado; batch máximo estable para 6 GB de VRAM documentado en el YAML; un trial no reproducible se marca, no se promedia.
   - Presupuesto: ≤ 2 GPU-h.
-  - Evidencia: el split primario ya existe con `exit 0` y `min_holdout_groups=2`; falta ejecutar el tracer bullet y medir `t_trial`.
+  - Evidencia (2026-12-20): `EXP-REAL-TRACE` entrenó 5 épocas en 22 min 48 s (0.38 GPU-h de pared); test AUC 0.8189 (IC bootstrap no aplica a la fila limpia), mejor val AUC 0.6958; `sanity_passed=true` con umbral 0.6136. `batch_size: 32` documentado en `configs/c0_dnabert2.yaml`. FGSM real `EXP-REAL-TRACE-FGSM` (3m22s) y `EXP-REAL-TRACE-FGSM-BUDGETS` (2m54s) con caché v2, métricas agrupadas (`unit=group`, `n_groups=2`) y 6 filas escritas; total del tracer por debajo de 1 GPU-h. Limitación registrada: accuracy 0.9964 es igual a la clase mayoritaria y el modelo no predijo ningún positivo (0/24); FGSM solo modificó 1 token en 4080/6710 ejemplos y 0 en 2630, por lo que todos los epsilon produjeron el mismo ataque (Delta AUC 0.0386, ASR 0.0 sobre 6686 verdaderos negativos). H1–H3 siguen en `N/E`: esto valida el flujo, no una hipótesis biológica.
 
 - [ ] **T-706 · Familia C1 real (C1.0–C1.3) sobre artefactos adversariales de C0** `AFK` · depende: T-705
   - Aceptación: ΔAUC y ASR por variante con IC agrupado (`unit`/`n_groups`); H1/H2 provisionales; C1 no gana AUC limpia por construcción.
@@ -313,3 +313,5 @@ biológicos: H1–H3 siguen en `N/E`.
 | 2026-12-19 | Datos reales: suplemento NAR 2020 completo (CC BY 4.0) y split primario 12/2/2 escrito con exit 0; contrato multi-ensayo y cuarentena de targets (ADR-0023); K=5 infactible, K=4 máximo. Cierre de T-104 y T-112; T-101 sigue en curso por la cita de versión en la tesis. |
 | 2026-12-19 | Deuda de código: caché adversarial v2 con `record_id`/`guide_seq` y bootstrap agrupado en `metrics_report`; `run_matrix` reanudable; `min_holdout_groups` por defecto 2; manifiesto v1 en cuarentena; lane `slow` re-ejecutada (18.46 s). |
 | 2026-12-19 | Deuda de seguridad y orquestación: `filelock` 4.2.9 → 4.7.0 (auditoría 41 → 11 avisos, todos de `transformers` 4.x), `requirements.lock` regenerado y lane `slow` verde; `09_run_matrix.py` con validación estricta de matriz, timeout por trial y métricas verificadas contra el manifiesto del run (`load_trial_metrics`). |
+| 2026-12-20 | Cierre de T-705 con evidencia medida: C0 real 22 min 48 s, test AUC 0.8189, FGSM real y barrido de presupuestos L0; métricas y tracking escritos. Hallazgo: el modelo no predice positivos y FGSM sobre tokens de una base solo cambia como máximo un token, de modo que todos los epsilon colapsan al mismo ataque; se documenta como límite, no como resultado biológico. |
+| 2026-12-20 | Bug corregido con TDD: la fila limpia de métricas incluía `attack_manifest`, por lo que un segundo manifiesto de ataque del mismo run chocaba con `ArtifactCollisionError`; ahora la fila limpia es independiente del ataque y se añadió prueba de dos manifiestos. 435 pruebas rápidas, 1 slow, cobertura 89.38 %; línea base y auditoría verdes. |

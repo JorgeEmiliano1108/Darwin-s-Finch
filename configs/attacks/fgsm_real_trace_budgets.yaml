@@ -1,0 +1,14 @@
+defaults:
+  - ../c0_dnabert2_trace
+
+exp_id: EXP-REAL-TRACE-FGSM-BUDGETS
+
+# Tokenized targets are short (9-13 tokens including specials), so the L0
+# budget k=max(1, floor(epsilon*L)) collapses epsilons 0.01, 0.05 and 0.10 to
+# k=1. These epsilons give distinct budgets (k=2, 3 and 5-6).
+attack:
+  attack: fgsm
+  epsilon: [0.2, 0.3, 0.5]
+  iterations: [1]
+  results_dir: results/adversarial
+  source_exp_id: EXP-REAL-TRACE

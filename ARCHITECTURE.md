@@ -826,7 +826,14 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 <!-- TRACKING:START -->
 | ID Experimento | Modelo (C0/C1) | Ataque (None/FGSM/PGD) | Epsilon | Iteraciones | Clean AUC | ASR | Delta AUC | Estado (Pendiente/En curso/Completado) |
 |---|---|---|---|---|---|---|---|---|
-| — | — | — | — | — | — | — | — | Pendiente |
+| EXP-REAL-TRACE | C0 | None | 0 | 0 | 0.819 | 0.000 | 0.000 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.01-i1 | C0 | FGSM | 0.01 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.05-i1 | C0 | FGSM | 0.05 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.1-i1 | C0 | FGSM | 0.1 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.2-i1 | C0 | FGSM | 0.2 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.3-i1 | C0 | FGSM | 0.3 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+| EXP-REAL-TRACE-FGSM-e0.5-i1 | C0 | FGSM | 0.5 | 1 | 0.819 | 0.000 | 0.039 | Completado |
+
 <!-- TRACKING:END -->
 
 Contrato de `results/metrics/{exp_id}.json`:

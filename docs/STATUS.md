@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-19.
+> Última actualización: 2026-12-20.
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
 > extremo con los scripts 01→13, la suite rápida es determinista y sin red, y
@@ -171,9 +171,9 @@
 - El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
-- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s) y de nuevo
-  el 2026-12-19 (1 test, 18.46 s), incluyendo checkpoint fijado, FGSM/PGD, C1
-  y métricas. La ejecución vigente es la del 2026-12-19.
+- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s), de nuevo
+  el 2026-12-19 (1 test, 18.46 s) y el 2026-12-20 (1 test, 37.54 s). La
+  ejecución vigente es la del 2026-12-20.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
@@ -242,6 +242,45 @@
 
 La deuda heredada del análisis inicial está resuelta y su historial de cierre
 vive en `TASK.md`; aquí no se repite.
+
+## Mantenimiento 2026-12-20 (T-705 y corroboración)
+
+- **Línea base P0 (2026-12-20):** `ruff check` y `ruff format --check` sin
+  errores; `14_audit_deps.py` con 6 avisos permitidos y exit 0;
+  `01_prepare_data.py --check` con exit 0; 435 pruebas rápidas con cobertura
+  89.38 %; lane `slow` con 1 prueba en 37.54 s.
+- **Flujo de datos real P1:** split 54 317/6 848/6 710 registros, positivos
+  146/18/24, ambas clases por partición, grupos de `guide_seq` disjuntos y
+  `detect_split_leaks(target_identity=0.9)` vacío. Cuarentena con 161 targets;
+  ningún archivo de `data/`, `models/`, `results/`, `skills-main/` o `.docx`
+  está versionado.
+- **C0 real (`EXP-REAL-TRACE`)**: 5 épocas en 22 min 48 s (0.38 GPU-h de
+  pared); test AUC 0.8189, mejor val AUC 0.6958, accuracy 0.9964 igual a la
+  clase mayoritaria (prevalencia positiva 0.358 %, 24/6710). Gate de sanidad
+  superado: umbral 0.6136, margen 0.2053. Hashes de pesos, datos y split
+  verificados contra el manifiesto.
+- **FGSM real y corroboración P2:** `EXP-REAL-TRACE-FGSM` con epsilon
+  0.01/0.05/0.10 y `EXP-REAL-TRACE-FGSM-BUDGETS` con 0.2/0.3/0.5. Todas las
+  filas tienen adv AUC 0.7803, Delta AUC 0.0386, ASR 0.0 y bootstrap agrupado
+  `unit=group`, `n_groups=2` (Delta AUC IC 95 % [0.0231, 0.3136]). AUC
+  recalculado de forma independiente con `sklearn` desde las cachés coincide
+  salvo redondeo en el sexto decimal (0.818866 vs 0.818869 y 0.780268 vs
+  0.780265).
+- **Límites del resultado (no es evidencia biológica):** el modelo predijo
+  0 positivos en test (0/24); el denominador de ASR son los 6686 verdaderos
+  negativos correctos, no los positivos. Con la tokenización de DNABERT-2 solo
+  son elegibles tokens de una base: 4080/6710 ejemplos tienen una posición
+  elegible y 2630 ninguna, por lo que todos los epsilon producidos modifican
+  como máximo un token y generan tensores adversariales idénticos. H1–H3
+  permanecen en `N/E`.
+- **Bug corregido con TDD:** la fila limpia de `metrics_report` incluía
+  `attack_manifest`; un segundo manifiesto de ataque del mismo run chocaba en
+  `write_once` con `ArtifactCollisionError`. La fila limpia ahora no referencia
+  un ataque concreto (`attack_manifest: null`) y hay prueba de dos manifiestos;
+  los artefactos previos se conservaron en
+  `results/legacy/metrics-before-clean-row-fix-20261220` (ignorado).
+- **Tracking:** `ARCHITECTURE.md` regenerado y `06_update_tracking.py --check`
+  en exit 0 con 1 fila limpia y 6 filas FGSM.
 
 ## Verificación
 

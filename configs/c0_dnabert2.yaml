@@ -16,6 +16,8 @@ data:
   min_holdout_groups: 2
   folds: 1  # K=5 no es factible con 16 grupos y min_holdout_groups=2; K=4 sí (ver STATUS.md)
   dataset_version: yan2020-benchmark-2020-11-02
+  # batch_size: 32 heredado de base.yaml; sonda 2026-12-19 en 6 GB VRAM:
+  # pico 3.31 GiB con bf16, estable.
 
 negatives:
   enabled: true
