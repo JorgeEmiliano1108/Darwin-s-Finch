@@ -7,7 +7,7 @@
 > Leyenda: `[x]` cerrada · `[ ]` pendiente · `[~]` en curso · `[!]` bloqueada.
 > Tipo: **AFK** (sin intervención humana) · **HITL** (requiere decisión, acceso o firma).
 
-**Resumen:** 48 tareas · 37 cerradas · 8 pendientes · 3 en curso (T-101, T-104, T-602) · 7 bloqueadas por datos, ejecución o firma institucional (T-112, T-701, T-702b, T-703, T-704, T-705, T-706).
+**Resumen:** 48 tareas · 39 cerradas · 6 pendientes · 3 en curso (T-101, T-602, T-702a) · 5 bloqueadas (T-701, T-702b, T-703, T-704, T-706); T-705 desbloqueada por T-104 y T-112.
 
 ---
 
@@ -68,7 +68,7 @@ Cerradas también por evidencia, no por fase:
   - Depende de: acceso institucional a los datos.
   - Aceptación: extracto con versión, fecha, tamaño, licencia y SHA-256 registrados en un manifiesto; ninguna secuencia se sube al repo; la tesis cita la misma versión.
   - Archivos: `data/raw/circle_seq/` (ignorado), `docs/DATASET.md`.
-  - Evidencia parcial: Supplementary Table 2 de Tsai et al. (2017) descargada, normalizada y validada: 5549 sitios, 19 guías, 23 cromosomas; SHA-256 `52f7064a…8948` en `docs/DATASET.md`. La fuente no declara licencia explícita y solo aporta positivos. La descarga del conjunto curado NAR 2020 queda pendiente.
+  - Evidencia: Tsai et al. (2017) normalizada y validada (5549 sitios, 19 `guide_id`, 11 secuencias únicas, SHA-256 `52f7064a…8948`); fuente sin licencia explícita, conservada como validación cruzada. Fuente primaria NAR 2020 (Yan et al.) descargada completa: 37 715 424 bytes, SHA-256 `a25e959b…f1e`, CC BY 4.0, tabla con SHA-256 `c16498a6…5b6a`. Versión `yan2020-benchmark-2020-11-02` en `docs/DATASET.md` y `configs/c0_dnabert2.yaml`. Pendiente: que la tesis v4.2 cite la misma versión (T-702a).
 
 - [x] **T-102 · Split anti-leakage por homología y cromosoma** `AFK`
   - Depende de: T-101 (o un mock extendido con cromosomas).
@@ -82,11 +82,11 @@ Cerradas también por evidencia, no por fase:
   - Archivos: `src/darwin_ann/data.py`, `configs/`, scripts, tests.
   - Evidencia: `prepare_folds` con test exterior fijo, partición balanceada de grupos, manifiestos por fold y resumen, `folds` en `DataConfig` y `scripts/01`; 8 pruebas nuevas.
 
-- [~] **T-104 · Dataset card y manifiesto de datos** `AFK`
+- [x] **T-104 · Dataset card y manifiesto de datos** `AFK`
   - Depende de: T-101.
   - Aceptación: `docs/DATASET.md` con motivación, composición, proceso, sesgos conocidos, uso previsto y licencia; hash y versión en el manifiesto; sin secuencias biológicas reales manipulables.
   - Archivos: `docs/DATASET.md`, `src/darwin_ann/runs.py`.
-  - Evidencia parcial: `docs/DATASET.md` con fuente, DOI, URL, versión `tsai2017-table2-2026-12-18`, SHA-256 y conteos reales; `DataConfig.dataset_version` se propaga a `build_data_provenance` y al manifiesto. Pendiente: licencia explícita, conjunto NAR y clase negativa (T-105).
+  - Evidencia: card completa con fuente, DOI, licencia CC BY 4.0, hashes, composición, cuarentena, sesgos y usos; `DataConfig.dataset_version` se propaga a `build_data_provenance` (prueba en `tests/test_provenance.py`) y al manifiesto del run; sin secuencias en el repo.
 
 - [x] **T-105 · Política de negativos** `AFK`
   - Depende de: T-101.
@@ -123,13 +123,13 @@ Cerradas también por evidencia, no por fase:
 - [x] **T-111 · Configuración real del protocolo y modo `--check`** `AFK`
   - Aceptación: la configuración real declara agrupación, negativos, gate de grupos, folds y directorio versionado; `--check` imprime la viabilidad en JSON y no escribe splits ni folds.
   - Archivos: `configs/c0_dnabert2.yaml`, `scripts/01_prepare_data.py`, `tests/test_end_to_end.py`.
-  - Evidencia: `c0_dnabert2` con `homology_identity: 0.8`, `min_holdout_groups: 2`, `folds: 5`, negativos y `splits_dir` versionado; `--check` con `plan_splits`/`plan_folds`; prueba e2e de `--check` sin artefactos.
+  - Evidencia: `c0_dnabert2` con `homology_identity: 0.8`, `min_holdout_groups: 2`, `folds: 1` (K=5 infactible con 16 grupos; K=4 válido), negativos y `splits_dir` versionado; `--check` con `plan_splits`/`plan_folds`; prueba e2e de `--check` sin artefactos.
 
-- [ ] **T-112 · Ampliación NAR 2020 y regeneración del split real 80/10/10** `HITL`
+- [x] **T-112 · Ampliación NAR 2020 y regeneración del split real 80/10/10** `HITL`
   - Depende de: T-101.
   - Aceptación: conjunto curado NAR 2020 descargado, validado y congelado con licencia, versión y SHA-256; `--check` supera el gate (≥2 grupos en `val`/`test`, ambas clases, sin fugas); split real regenerado en un directorio nuevo; dataset card actualizada.
   - Archivos: `data/raw/` (ignorado), `docs/DATASET.md`, `configs/c0_dnabert2.yaml`.
-  - Evidencia: pendiente de acceso y descarga del conjunto curado.
+  - Evidencia: suplemento completo CC BY 4.0; `--check` con `exit 0`; split `data/splits/protocol-80-10-10` 12/2/2 grupos (54 317/6 848/6 710), ambas clases, sin fugas a identidad 0.9, manifiesto v2 con `realized_ratio` 360.04; cuarentena determinista de 161 targets documentada en ADR-0023. K=5 infactible con 16 grupos; K=4 es el mayor válido.
 
 - [x] **T-113 · Rigor estadístico por grupo y pre-registro** `AFK`
   - Depende de: T-109.
@@ -234,9 +234,10 @@ Cerradas también por evidencia, no por fase:
 
 - [ ] **T-701 · Matriz experimental definitiva** `AFK` · depende: T-101..T-502, T-705
   - Aceptación: Tablas 4.3–4.6 de la tesis pobladas con resultados reales o `N/E` justificado; H1–H3 con veredicto, IC 95 % y umbral pre-registrado; cero cifras inventadas; aritmética GPU-h con `t_trial` **medido**, no supuesto; K=5 solo como análisis secundario restringido (ver `PLAN.md` §12.5).
-- [ ] **T-702a · Protocolo y formato de la tesis v4.2** `AFK` · depende: nada
+- [~] **T-702a · Protocolo y formato de la tesis v4.2** `AFK` · depende: nada
   - Aceptación: `Tesis_Darwin-Finch_v4.2_protocolo.docx` con changelog interno (70/15/15 → 80/10/10 agrupado; `Tabla C.1` → `Tabla M.1`; C1 como familia C1.0–C1.3; K=5 secundario), Tabla M.1, matriz maestra de 7 columnas, tabla de 12 vistas arc42, tipografía ITI, 6 palabras clave, APA 7, figuras `N/E`, Anexo F c)/d)/k) en blanco; índices recalculados. Todo hueco de resultado queda en `N/E` o `[PENDIENTE: ...]` justificado.
   - Archivos: tesis v4.2 (binario, fuera de git).
+  - Evidencia: `Tesis_Darwin-Finch_v4.2_protocolo.docx` generado (58 páginas) con changelog, Tabla M.1 de 7 columnas, 12 vistas arc42, C1.0–C1.3, 6 palabras clave, marcadores `[PENDIENTE: …]`, Anexo F c)/d)/k) en blanco e índices recalculados. Pendiente: verificación tipográfica exacta del manual ITI y revisión APA 7 entrada por entrada; no se declara cerrada sin esa evidencia.
 - [ ] **T-702b · Poblar la tesis v4.2 con resultados** `AFK` · depende: T-701, T-702a
   - Aceptación: cada tabla y figura de resultados poblada con valores medidos o `N/E` justificado; ninguna cifra cambia sin un manifiesto del run que la respalde.
 - [ ] **T-703 · Release v0.2.0** `AFK` · depende: T-701, T-702b
@@ -254,7 +255,7 @@ biológicos: H1–H3 siguen en `N/E`.
 - [ ] **T-705 · Tracer bullet real (1 semilla, 1 fold, C0 + FGSM)** `HITL` · depende: T-104, T-112
   - Aceptación: run real `EXP-REAL-TRACE` con procedencia verificada, gate de sanidad superado (`clean_auc_c0 >= max(0.55, random_auc + 0.05)`) y `t_trial` medido y registrado; batch máximo estable para 6 GB de VRAM documentado en el YAML; un trial no reproducible se marca, no se promedia.
   - Presupuesto: ≤ 2 GPU-h.
-  - Evidencia: pendiente; requiere el split primario con exit 0.
+  - Evidencia: el split primario ya existe con `exit 0` y `min_holdout_groups=2`; falta ejecutar el tracer bullet y medir `t_trial`.
 
 - [ ] **T-706 · Familia C1 real (C1.0–C1.3) sobre artefactos adversariales de C0** `AFK` · depende: T-705
   - Aceptación: ΔAUC y ASR por variante con IC agrupado (`unit`/`n_groups`); H1/H2 provisionales; C1 no gana AUC limpia por construcción.
@@ -309,4 +310,6 @@ biológicos: H1–H3 siguen en `N/E`.
 | 2026-12-19 | Hallazgo abierto: con 11 secuencias de guía únicas el holdout 80/10/10 deja una guía en test, donde `cross_guide` no puede derivar negativos. El protocolo primario debe ser K-fold agrupado sobre el split de desarrollo; la partición real no se regeneró para no fabricar un manifiesto inválido. |
 | 2026-12-19 | Protocolo primario decidido: 80/10/10 agrupado por secuencia única de guía (y homología), condicionado a fuente ampliada; K=5 pasa a análisis secundario. Cierre de T-107–T-111: identidad por `guide_seq`, negativos por partición con IDs de contenido, folds con negativos, manifiesto v2 con validación al cargar y modo `--check`. |
 | 2026-12-19 | Cierre de T-113: bootstrap agrupado por guía/fold con metadatos `unit`/`n_groups`, ASR `None` sin aciertos limpios, agregación por fold en el runner, congruencia H2/H3 entre criterio y umbral, ADR-0022. 407 pruebas rápidas, cobertura 89.41 %. |
+| 2026-12-19 | Datos reales: suplemento NAR 2020 completo (CC BY 4.0) y split primario 12/2/2 escrito con exit 0; contrato multi-ensayo y cuarentena de targets (ADR-0023); K=5 infactible, K=4 máximo. Cierre de T-104 y T-112; T-101 sigue en curso por la cita de versión en la tesis. |
+| 2026-12-19 | Deuda de código: caché adversarial v2 con `record_id`/`guide_seq` y bootstrap agrupado en `metrics_report`; `run_matrix` reanudable; `min_holdout_groups` por defecto 2; manifiesto v1 en cuarentena; lane `slow` re-ejecutada (18.46 s). |
 | 2026-12-19 | Deuda de seguridad y orquestación: `filelock` 4.2.9 → 4.7.0 (auditoría 41 → 11 avisos, todos de `transformers` 4.x), `requirements.lock` regenerado y lane `slow` verde; `09_run_matrix.py` con validación estricta de matriz, timeout por trial y métricas verificadas contra el manifiesto del run (`load_trial_metrics`). |

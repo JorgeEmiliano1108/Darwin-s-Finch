@@ -50,8 +50,15 @@ Posición alineada donde ambas secuencias tienen una base `ACGT` distinta. Los
 gaps no cuentan como mismatch.
 
 **CIRCLE-Seq**
-Ensayo de secuenciación que origina el dataset. Es el único `source_assay`
-aceptado en Fase 1.
+Ensayo de secuenciación que originó el primer extracto real. No es el único
+`source_assay`: el contrato acepta cualquier ensayo declarado no vacío como
+procedencia (ADR-0023). El benchmark NAR 2020 se registra como
+`Yan2020-benchmark` porque agrega varias técnicas, y Tsai se conserva como
+validación cruzada.
+
+**source_assay**
+Procedencia del dato, no una constante del contrato. Debe declararse siempre y
+nunca vaciarse para forzar una validación.
 
 ## Modelos y ataques
 

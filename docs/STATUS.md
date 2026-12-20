@@ -75,7 +75,7 @@
 | D9 | C1 carga C0, poda capas 1–11, persiste máscaras y distribución determinista | ADR-0001/0003/0004 |
 | D10 | La caché adversarial pertenece al generador C0; C1 consume `adv_input_ids` | ADR-0011 |
 | D11 | Métricas nativas puras; JSON es la fuente de verdad; MLflow fuera del camino crítico | ADR-0012 |
-| D12 | Cadena de suministro: `revision` fijada obligatoria, lock con hashes, auditoría informativa y Dependabot | ADR-0014 |
+| D12 | Cadena de suministro: `revision` fijada obligatoria, lock con hashes, auditoría contra allowlist fechada y Dependabot | ADR-0014 |
 | D13 | ASR y Delta AUC publican intervalos bootstrap deterministas; no alteran la validez de procedencia | ADR-0015 |
 
 ## Contratos verificados en Fase 1
@@ -171,8 +171,9 @@
 - El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
-- `pytest -m slow` se ejecutó en CPU el 2026-11-08: 1 test pasado (58 s),
-  incluyendo descarga/carga del checkpoint fijado, FGSM/PGD, C1 y métricas.
+- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s) y de nuevo
+  el 2026-12-19 (1 test, 18.46 s), incluyendo checkpoint fijado, FGSM/PGD, C1
+  y métricas. La ejecución vigente es la del 2026-12-19.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
@@ -184,7 +185,8 @@
   arrastraba 16 transitivas. `fsspec` permanece por `huggingface-hub` y se fijó
   en `2026.9.0`.
 - CI declara `permissions: contents: read`, no persiste credenciales y ejecuta
-  `uv audit --frozen` en modo informativo; Dependabot cubre `uv` y Actions.
+  la auditoría contra `security/audit-allowlist.json` (bloqueante); Dependabot
+  cubre `uv` y Actions.
 - `SECURITY.md` documenta el modelo de amenazas y el riesgo aceptado de
   `transformers` 4.x mientras la lane `slow` siga verde.
 
@@ -197,20 +199,46 @@
   pipeline al importar el paquete.
 - `model.py` reexporta `EvalResult` y `evaluate`: la API pública
   (`darwin_ann.EvalResult`, `darwin_ann.evaluate`) no cambia.
-- Verificación de la línea base (2026-12-19): 411 pruebas rápidas pasaron (1
-  deseleccionada), cobertura 89.39 %, `ruff check` y
-  `ruff format --check` limpios; la lane `slow` se re-ejecutó y pasó (18.94 s).
+- Verificación de la línea base (2026-12-19): 419 pruebas rápidas pasaron (1
+  deseleccionada) y la lane `slow` de DNABERT-2 pasó en 18.46 s.
 - T-113: `metrics.bootstrap_attack_intervals` admite grupos (bootstrap de
   clúster) y declara `unit`/`n_groups`; ASR sin aciertos limpios es `None`;
   `runner.aggregate_records` agrega por fold; H2/H3 quedaron congruentes con su
   criterio (ADR-0022). `metrics_report` sigue en bootstrap por registro hasta
   que la caché adversarial transporte identificadores de registro.
-- La lane `slow` de DNABERT-2 no se re-ejecutó; su último resultado registrado
-  sigue siendo el del 2026-11-08.
+- La lane `slow` de DNABERT-2 se re-ejecutó el 2026-12-19 tras los cambios de
+  identidad de registros: 1 test pasado en 18.46 s. El registro del 2026-11-08
+  (58 s) queda como histórico, no como estado vigente.
 - `PLAN.md` y `TASK.md` documentan la estrategia y el backlog ejecutable.
 - `calibration.py` añade temperature scaling ajustado en validación y bins de
   fiabilidad, con 9 pruebas de contrato; la evaluación de calibración se hace
   en test, nunca en el split de ajuste.
+
+## Mantenimiento 2026-12-19 (datos reales y deuda)
+
+- **Contrato multi-ensayo (ADR-0023).** `source_assay` es procedencia declarada,
+  no una constante. El benchmark NAR 2020 (Yan et al.) se ingesta como
+  `Yan2020-benchmark`; Tsai queda como validación cruzada. Suplemento
+  completo: 37 715 424 bytes, SHA-256 `a25e959b…f1e`, CC BY 4.0.
+- **Split primario real.** 12/2/2 grupos (54 317/6 848/6 710 registros), ambas
+  clases por partición, `min_holdout_groups=2`, tolerancia por granularidad
+  0.187, sin fugas de `guide_seq` ni de targets a identidad 0.9. Manifiesto v2
+  con `realized_ratio` 360.04 registrado. `--check` devuelve `exit 0`.
+- **K=5 infactible** con 16 grupos y `min_holdout_groups=2`; K=4 es el mayor
+  K válido. No se relaja el gate.
+- **Cuarentena determinista de targets** (ADR-0023): 131 pares entre guías,
+  161 targets y 195 registros retirados antes del split; manifiesto en
+  `data/raw/nar2020/target_quarantine.json`.
+- **Caché adversarial v2.** El payload transporta `record_id` y `guide_seq`;
+  una caché antigua o sin identidad se rechaza en vez de agrupar por registro.
+  `metrics_report` pasa `groups=` y publica `unit`/`n_groups`.
+- **`run_matrix` reanudable.** Con `resume=True` valida los trials escritos, los
+  reutiliza y suma sus GPU-h al presupuesto; sin `resume` un trial existente
+  aborta antes de gastar cómputo.
+- **`min_holdout_groups` por defecto 2.** Una configuración accidental ya no
+  acepta una sola guía en `val`/`test`.
+- **Manifiesto legado v1 en cuarentena** (`data/legacy/splits-schema-v1-20261218`),
+  sin referencias activas.
 
 La deuda heredada del análisis inicial está resuelta y su historial de cierre
 vive en `TASK.md`; aquí no se repite.

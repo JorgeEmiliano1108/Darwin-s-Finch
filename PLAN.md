@@ -5,10 +5,9 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-19** sobre el commit `ea213f0`:
-> `411 passed, 1 deselected` (67.60 s), cobertura 89.39 %, `ruff check` y
-> `ruff format --check` limpios. No se re-ejecutó la lane `slow` de DNABERT-2
-> en esta fecha.
+> Línea base verificada el **2026-12-19**: `419 passed, 1 deselected`,
+> `ruff check` y `ruff format --check` limpios, y lane `slow` de DNABERT-2
+> re-ejecutada (1 test, 18.46 s).
 
 ---
 
@@ -42,10 +41,10 @@ se referencia solo como tarea de cierre (T-702b).
 
 | Comprobación | Comando | Resultado real |
 |---|---|---|
-| Suite rápida | `pytest -q -m "not slow"` | **411 pasaron**, 1 deseleccionado, 67.60 s |
+| Suite rápida | `pytest -q -m "not slow"` | **419 pasaron**, 1 deseleccionado |
 | Lint | `ruff check .` | Sin hallazgos |
 | Formato | `ruff format --check .` | 80 archivos ya formateados |
-| Lane real DNABERT-2 | `pytest -m slow` | Última ejecución registrada: 2026-11-08 (58 s), no repetida hoy |
+| Lane real DNABERT-2 | `pytest -m slow` | **1 pasado**, 18.46 s (2026-12-19) |
 | Pipeline e2e mock | `scripts/01`→`02` | Cubierto por `tests/test_end_to_end.py` |
 | Cobertura | `pytest --cov=darwin_ann --cov-fail-under=80` | **89.39 %** total (umbral 80 %) |
 | Evidencia sintética | `results/runs/EXP-MOCK-001/` | AUC 0.380, exactitud 0.400, pérdida 0.700, n=20; sin validez biológica |
@@ -195,7 +194,7 @@ falta verificación), **Pendiente** (no existe), **Fuera de alcance** (declarado
 | 4 | Regla de dependencias y aciclicidad | Principio de dependencias acíclicas | Grafo de §3.2 sin ciclos a nivel de módulo (T-006) | **Adoptado** |
 | 5 | Secure by design / fail-closed | NIST SSDF SP 800-218; principio de fallo cerrado | `provenance.py` verifica hashes y falla con `ProvenanceError`; write-once; sin secretos en el repo; CI con `contents: read` y `persist-credentials: false` | **Adoptado** en procedencia; ledger con cadena de hashes y HMAC implementado; **Pendiente** API/KMS |
 | 6 | Reproducibilidad | Semilla única, determinismo, versiones inmutables | `set_global_seed` con `use_deterministic_algorithms(True)`; revisión HF de 40 hex; lock con hashes; manifiestos por run | **Adoptado** |
-| 7 | Cadena de suministro | NIST SSDF; SLSA (niveles de procedencia) | Pins exactos, `uv.lock` autoritativo, export con hashes, Dependabot, auditoría informativa, Actions fijadas por SHA (T-005) | **Parcial**: `uv audit` no bloquea; 11 avisos residuales de `transformers` 4.x; `trust_remote_code=True` es riesgo aceptado documentado |
+| 7 | Cadena de suministro | NIST SSDF; SLSA (niveles de procedencia) | Pins exactos, `uv.lock` autoritativo, export con hashes, Dependabot, auditoría contra allowlist fechada, Actions fijadas por SHA (T-005) | **Parcial**: la auditoría bloquea avisos nuevos vía allowlist fechada; 6 avisos únicos de `transformers` 4.x siguen aceptados; `trust_remote_code=True` es riesgo aceptado documentado |
 | 8 | Testing | Pirámide de pruebas, pruebas de contrato, property-based testing | 411 pruebas rápidas + 1 slow + e2e; umbral de cobertura 80 % (actual 89.39 %); sin Hypothesis ni mutation testing | **Parcial** |
 | 9 | Observabilidad | Logs estructurados, métricas, trazas (OpenTelemetry) | JSON write-once por run; no hay logging estructurado ni métricas de runtime | **Pendiente** |
 | 10 | MLOps y model governance | Model Cards (Mitchell et al., 2019); Datasheets (Gebru et al., 2021) | Manifiestos y tracking por marcadores; no hay model card automatizada, dataset card ni registro de experimentos más allá de JSON | **Parcial** |
@@ -312,11 +311,15 @@ Toda tarea de `TASK.md` cierra solo si cumple las seis:
   (y homología ≥ 0.8), condicionado a una fuente ampliada que permita al menos
   **2 grupos en `val` y 2 en `test`**. `guide_id` queda como procedencia
   (réplicas por línea celular), nunca como unidad de independencia.
-- **Fuente:** Tsai et al. (2017) como extracto actual; NAR 2020
-  (`10.1093/nar/gkaa930`) como ampliación prioritaria. Tsai se conserva para
-  validación cruzada de la ingesta.
-- **K=5:** análisis secundario de robustez, no criterio de aceptación. No se
-  presenta como protocolo primario en la tesis v4.2.
+- **Fuente:** NAR 2020 (Yan et al., `10.1093/nar/gkaa930`, CC BY 4.0) como
+  fuente primaria, con `source_assay` compuesto declarado. Tsai et al. (2017)
+  se conserva como validación cruzada de la ingesta.
+- **K=5:** análisis secundario de robustez, no criterio de aceptación. Con 16
+  grupos y `min_holdout_groups=2` es **infactible**; K=4 es el mayor K válido.
+  Se registra la limitación en lugar de relajar el gate.
+- **Cuarentena de targets:** antes de particionar se retiran los targets que
+  forman pares casi duplicados (identidad ≥ 0.9) entre guías distintas; la
+  operación es determinista y su manifiesto registra cada target (ADR-0023).
 - **Negativos:** derivados **por partición y por fold**, después de asignar
   grupos, con donantes de secuencia de guía distinta, `label=0` = "negativo
   derivado" (nunca "no cortable demostrado").
@@ -335,15 +338,16 @@ Toda tarea de `TASK.md` cierra solo si cumple las seis:
 | Fase | Alcance | Criterio de aceptación | Estado |
 |---|---|---|---|
 | F1 | Integridad P0: identidad por `guide_seq`, negativos por partición, IDs únicos, folds con negativos, manifiesto v2, validación al cargar | Pruebas de contrato nuevas en rojo antes y verde después; suite completa verde; ningún split real inválido escrito | **Completada (T-107–T-111)** |
-| F2 | NAR 2020, `--check` real y regeneración del split 80/10/10 | Gate: ≥2 grupos en `val`/`test`, ambas clases, sin fugas de `guide_seq`/targets, IDs únicos; dataset card con versión y hashes | Pendiente (T-112) |
+| F2 | NAR 2020, `--check` real y regeneración del split 80/10/10 | Gate: ≥2 grupos en `val`/`test`, ambas clases, sin fugas de `guide_seq`/targets, IDs únicos; dataset card con versión y hashes | **Completada (T-112)**: 12/2/2 grupos, `exit 0` |
 | F3 | Rigor estadístico y pre-registro | IC por grupo/fold, ASR y umbrales H1–H3 alineados con la tesis | **Completada (T-113)**; tesis pendiente (T-702a) |
-| F4 | Tesis v4.2 | `Tabla M.1`, 80/10/10 agrupado, N/E honesto, formato ITI | Protocolo listo para empezar (T-702a); poblado pendiente (T-702b) |
-| F5 | Ejecución experimental real | Resultados solo si existen; si no, N/E | Bloqueada (T-705–T-706, T-701, T-703–T-704); ver §12 |
+| F4 | Tesis v4.2 | `Tabla M.1`, 80/10/10 agrupado, N/E honesto, formato ITI | Protocolo generado (T-702a, pendiente verificación tipográfica/APA); poblado pendiente (T-702b) |
+| F5 | Ejecución experimental real | Resultados solo si existen; si no, N/E | T-705 desbloqueada; T-706, T-701 y T-703–T-704 dependen de resultados; ver §12 |
 
 ### Riesgos
 
-- Con 11 grupos, 80/10/10 no es defendible: el gate lo rechaza hasta ampliar la
-  fuente.
+- El benchmark NAR tiene 16 grupos: 80/10/10 solo cabe como 12/2/2 con
+  tolerancia por granularidad, y K=5 no cabe con dos grupos por fold de
+  validación. K=4 es el mayor K válido.
 - `write_once` obliga a usar un directorio de splits nuevo por protocolo;
   reescribir el anterior no es una opción válida.
 - La potencia estadística es de nivel de grupo, no de registro: los IC deben
@@ -380,7 +384,7 @@ tracking, y solo se da por hecha si deja una tabla poblada o un `N/E` explícito
 | Driver / CUDA | 620.85 / CUDA 13.5 |
 | PyTorch | 2.15.0+cu132, `cuda.is_available()=True` |
 | CPU / RAM | 16 hilos / 15 GB |
-| Config real | `max_length: 128`, `batch_size: 32`, `use_amp: true`, `folds: 5` |
+| Config real | `max_length: 128`, `batch_size: 32`, `use_amp: true`, `folds: 1` (K=5 infactible) |
 
 `training.py` rechaza SAM con AMP (`use_amp: false` obligatorio para SAM): esa
 condición cuesta ~2× GPU-h y entra en la aritmética desde el principio.
@@ -403,8 +407,9 @@ tiempo supuesto.
 10 min).
 
 - Primario (80/10/10, sin folds): 10 condiciones × 10 semillas = **100 trials ≈ 16.7 h**.
-- Secundario K=5 restringido a C0 y C1.3: 2 × 10 × 5 = **100 trials ≈ 16.7 h**. Las
-  10 condiciones en K=5 serían 500 trials ≈ 83 h y **rompen el techo de 80 GPU-h**.
+- Secundario K=4 restringido a C0 y C1.3: 2 × 10 × 4 = **80 trials ≈ 13.3 h**. Las
+  10 condiciones en K=4 serían 400 trials ≈ 66.7 h y **rompen el techo de 80 GPU-h**
+  con SAM y ablaciones; K=5 ni siquiera es factible con 16 grupos.
 - Sobrecoste SAM (sin AMP): ≈ **+1.7 h**.
 - Reserva para ablaciones DP5: 15 h.
 - **Total ≈ 50 h** sobre 60–80. Si `t_trial` medido es 20 min, el total ronda 80 h
@@ -417,13 +422,14 @@ tiempo supuesto.
 3. SAM con `use_amp: false`; el sobrecoste se documenta.
 4. Determinismo CUDA con `CUBLAS_WORKSPACE_CONFIG`; un trial no reproducible se marca, no se promedia.
 5. `--timeout-seconds` 5400 para C1 con recovery.
-6. Reanudación: cada trial es write-once con su `exp_id`; relanzar no repite trials.
+6. Reanudación: `09_run_matrix.py --resume` valida cada trial escrito, lo reutiliza y suma sus GPU-h al presupuesto; sin `--resume` un trial existente aborta antes de gastar cómputo.
 
 ### 12.7 Decisiones de prueba (tdd)
 
-Solo si la ejecución fuerza código nuevo: sonda de batch/VRAM, reanudación de
-matriz y propagación de IDs de grupo a `metrics_report`. Un test de
-comportamiento externo por implementación; nunca tests en bloque.
+Sonda de batch/VRAM ya medida; reanudación de matriz y propagación de IDs de
+grupo a `metrics_report` implementadas con pruebas de contrato. Queda pendiente
+un test de comportamiento por cada implementación nueva que fuerce la
+ejecución real; nunca tests en bloque.
 
 ### 12.8 Fuera de alcance
 
