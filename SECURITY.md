@@ -58,9 +58,10 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
 
 - `pyproject.toml` declara versiones exactas; `uv.lock` es la resolución
   autoritativa y `requirements.lock` es un export con hashes para `pip`.
-- `uv audit --frozen` se ejecuta en CI en modo **informativo**
-  (`continue-on-error: true`). Una vulnerabilidad nueva debe evaluarse y, si
-  aplica, corregirse en una slice propia.
+- `scripts/14_audit_deps.py` ejecuta `uv audit --frozen` y lo contrasta con
+  `security/audit-allowlist.json`: un aviso nuevo, de otro paquete o con la
+  revisión vencida **falla CI**. Aceptar un riesgo exige una entrada con
+  motivo y fecha de revisión.
 - Estado del 2026-12-19: `filelock` se actualizó de 4.2.9 a 4.7.0 y se
   regeneró `requirements.lock`; la auditoría pasó de 41 a **11 avisos**, todos
   de `transformers` 4.x (documentados abajo). La lane `slow` de DNABERT-2 se
@@ -88,9 +89,9 @@ Los workflows declaran `permissions: contents: read` y
 `persist-credentials: false`. Las acciones se referencian por SHA de commit con
 un comentario de versión (`actions/checkout`, `astral-sh/setup-uv`,
 `actions/cache`), de modo que una etiqueta móvil no cambia el código ejecutado
-sin revisión. Dependabot mantiene los pins al día. `uv audit --frozen` sigue
-siendo informativo: una vulnerabilidad nueva se evalúa y, si aplica, se corrige
-en una slice propia.
+sin revisión. Dependabot mantiene los pins al día. La allowlist de
+auditoría está versionada y vence: una vulnerabilidad nueva se evalúa y, si
+aplica, se corrige en una slice propia.
 
 ## Reportar una vulnerabilidad
 

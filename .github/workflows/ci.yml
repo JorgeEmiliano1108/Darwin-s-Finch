@@ -25,9 +25,8 @@ jobs:
           enable-cache: true
       - name: Install locked environment
         run: uv sync --frozen --all-groups
-      - name: Audit dependencies (report only)
-        run: uv audit --frozen
-        continue-on-error: true
+      - name: Audit dependencies against the dated allowlist
+        run: uv run --frozen python scripts/14_audit_deps.py
       - name: Lint
         run: uv run --frozen ruff check .
       - name: Format

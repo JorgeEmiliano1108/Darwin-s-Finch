@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "reviewed": "2026-12-19",
+  "owner": "mantenedor del repositorio",
+  "policy": "Una entrada solo cubre el paquete indicado, mientras review_by no haya pasado. Cualquier aviso nuevo, de otro paquete o con la revisión vencida falla CI.",
+  "entries": [
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2025-217",
+      "reason": "Deserialización en la conversión de checkpoints X-CLIP; el pipeline no carga X-CLIP y solo usa la revisión fijada de DNABERT-2.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2026-2288",
+      "reason": "torch.load sin weights_only en Trainer._load_rng_state; el pipeline no usa Trainer.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2026-2289",
+      "reason": "Ejecución de código remoto; se acepta con trust_remote_code sobre una revisión de 40 hex fijada y la lane slow verde.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2026-2290",
+      "reason": "Carga del modelo LightGlue; el pipeline no carga LightGlue.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2026-3929",
+      "reason": "Path traversal en save_pretrained con nombres de plantilla de chat no confiables; el pipeline no llama a save_pretrained con plantillas no confiables.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "PYSEC-2026-4174",
+      "reason": "Aviso sin resumen publicado y sin versión corregida; se mantiene bajo la mitigación de revisión fijada hasta la próxima revisión.",
+      "review_by": "2027-03-31"
+    }
+  ]
+}

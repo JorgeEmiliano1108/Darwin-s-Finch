@@ -720,6 +720,7 @@ Darwin-s-Finch/
 │       ├── adaptation.py
 │       ├── artifacts.py
 │       ├── attack.py
+│       ├── audit.py
 │       ├── budget.py
 │       ├── c1.py
 │       ├── calibration.py
@@ -763,7 +764,8 @@ Darwin-s-Finch/
 │   ├── 10_generate_figures.py
 │   ├── 11_build_ablations.py
 │   ├── 12_gpu_budget.py
-│   └── 13_energy_report.py
+│   ├── 13_energy_report.py
+│   └── 14_audit_deps.py
 ├── results/                   # (git-ignored) write-once
 │   ├── adversarial/
 │   │   ├── {cache_key}.pt
@@ -779,7 +781,7 @@ Darwin-s-Finch/
 │           ├── resolved_config.yaml
 │           └── training_history.json
 └── tests/
-    ├── test_*.py               # 32 archivos de contrato
+    ├── test_*.py               # 33 archivos de contrato
     ├── conftest.py
     └── support.py
 ```
