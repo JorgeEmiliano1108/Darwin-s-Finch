@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from darwin_ann.adversarial_eval import evaluate_on_c0_attacks
+from darwin_ann.adversarial_eval import evaluate_ensemble_on_c0_attacks, evaluate_on_c0_attacks
 from darwin_ann.artifacts import sha256_file, write_once_json
 from darwin_ann.attack import (
     AttackContext,
@@ -104,6 +104,43 @@ def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
     assert torch.allclose(evaluation.adv_logits, expected, atol=1e-6)
     assert sha256_file(artifact) == artifact_hash
     assert not (results_dir / "attack_runs" / "EXP-C1.json").exists()
+
+
+def test_ensemble_evaluation_combines_member_logits(tmp_path: Path) -> None:
+    c0, results_dir, manifest_path, attack = _c0_attacks(tmp_path)
+    c1 = build_c1(
+        c0,
+        PlasticityConfig(sparsity=0.25, noise_std=0.02, mask_ratio=0.2),
+        seed=11,
+    ).model
+
+    evaluations = evaluate_ensemble_on_c0_attacks([c0, c1], manifest_path)
+
+    assert len(evaluations) == 1
+    evaluation = evaluations[0]
+    assert evaluation.cache_key == attack.cache_key
+    assert evaluation.labels.tolist() == [0, 1]
+    assert evaluation.groups == ("ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT")
+    assert 0.0 <= evaluation.agreement_clean <= 1.0
+    assert 0.0 <= evaluation.agreement_adv <= 1.0
+    examples = load_cached_examples(results_dir, attack.cache_key)
+    expected_clean = (
+        predict_logits(c0, examples.clean_input_ids, examples.attention_mask)
+        + predict_logits(c1, examples.clean_input_ids, examples.attention_mask)
+    ) / 2
+    expected_adv = (
+        predict_logits(c0, examples.adv_input_ids, examples.attention_mask)
+        + predict_logits(c1, examples.adv_input_ids, examples.attention_mask)
+    ) / 2
+    assert torch.allclose(evaluation.clean_logits, expected_clean, atol=1e-6)
+    assert torch.allclose(evaluation.adv_logits, expected_adv, atol=1e-6)
+
+
+def test_ensemble_evaluation_requires_two_members(tmp_path: Path) -> None:
+    c0, _, manifest_path, _ = _c0_attacks(tmp_path)
+
+    with pytest.raises(ValueError, match="al menos dos"):
+        evaluate_ensemble_on_c0_attacks([c0], manifest_path)
 
 
 def test_cached_examples_carry_record_and_guide_identity(tmp_path: Path) -> None:

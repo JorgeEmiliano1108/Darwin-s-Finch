@@ -19,6 +19,7 @@ from darwin_ann.attack import (
     AdversarialExamples,
     load_cached_examples,
 )
+from darwin_ann.ensemble import combine_ensemble
 from darwin_ann.model import predict_logits
 
 
@@ -68,6 +69,95 @@ class AttackEvaluation:
         """Independent resampling unit: the unique guide sequence."""
 
         return self.guide_seqs
+
+
+@dataclass(frozen=True)
+class EnsembleAttackEvaluation(AttackEvaluation):
+    """Combined predictions of several members over the same cached attacks."""
+
+    agreement_clean: float
+    agreement_adv: float
+    mean_std_probabilities_clean: float
+    mean_std_probabilities_adv: float
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in ("agreement_clean", "agreement_adv"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} debe estar en [0, 1]")
+        for name in ("mean_std_probabilities_clean", "mean_std_probabilities_adv"):
+            if getattr(self, name) < 0.0:
+                raise ValueError(f"{name} no puede ser negativo")
+
+
+def evaluate_ensemble_on_c0_attacks(
+    models: list[nn.Module],
+    manifest_path: str | Path,
+    *,
+    results_dir: str | Path | None = None,
+    device: str | torch.device = "auto",
+    weights: list[float] | None = None,
+) -> list[EnsembleAttackEvaluation]:
+    """Evaluate every member on the same attacks and combine their logits.
+
+    Members must produce evaluations over identical examples (same labels,
+    cache key, record/guide identity and input ids); any divergence fails
+    closed instead of silently mixing experiments.
+    """
+
+    if len(models) < 2:
+        raise ValueError("Un ensemble requiere al menos dos modelos")
+    per_model = [
+        evaluate_on_c0_attacks(model, manifest_path, results_dir=results_dir, device=device)
+        for model in models
+    ]
+    evaluations: list[EnsembleAttackEvaluation] = []
+    for member_evaluations in zip(*per_model, strict=True):
+        first = member_evaluations[0]
+        for other in member_evaluations[1:]:
+            _require_same_examples(first, other)
+        clean = combine_ensemble(
+            [item.clean_logits for item in member_evaluations], weights=weights
+        )
+        adv = combine_ensemble([item.adv_logits for item in member_evaluations], weights=weights)
+        evaluations.append(
+            EnsembleAttackEvaluation(
+                attack=first.attack,
+                epsilon=first.epsilon,
+                iterations=first.iterations,
+                seed=first.seed,
+                cache_key=first.cache_key,
+                labels=first.labels,
+                clean_logits=clean.mean_logits,
+                adv_logits=adv.mean_logits,
+                clean_preds=clean.mean_logits.argmax(dim=-1),
+                adv_preds=adv.mean_logits.argmax(dim=-1),
+                record_ids=first.record_ids,
+                guide_seqs=first.guide_seqs,
+                clean_input_ids=first.clean_input_ids,
+                adv_input_ids=first.adv_input_ids,
+                attention_mask=first.attention_mask,
+                agreement_clean=clean.agreement,
+                agreement_adv=adv.agreement,
+                mean_std_probabilities_clean=float(clean.std_probabilities.mean().item()),
+                mean_std_probabilities_adv=float(adv.std_probabilities.mean().item()),
+            )
+        )
+    return evaluations
+
+
+def _require_same_examples(first: AttackEvaluation, other: AttackEvaluation) -> None:
+    same = (
+        first.cache_key == other.cache_key
+        and first.record_ids == other.record_ids
+        and first.guide_seqs == other.guide_seqs
+        and torch.equal(first.labels, other.labels)
+        and torch.equal(first.clean_input_ids, other.clean_input_ids)
+        and torch.equal(first.adv_input_ids, other.adv_input_ids)
+        and torch.equal(first.attention_mask, other.attention_mask)
+    )
+    if not same:
+        raise ValueError("Los miembros del ensemble no evaluaron los mismos ejemplos")
 
 
 def evaluate_on_c0_attacks(
