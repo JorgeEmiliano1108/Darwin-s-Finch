@@ -12,13 +12,19 @@ Delta AUC (ADR-0012).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 from torch import nn
 
-from darwin_ann.adversarial_eval import evaluate_on_c0_attacks
+from darwin_ann.adversarial_eval import (
+    AttackEvaluation,
+    EnsembleAttackEvaluation,
+    evaluate_ensemble_on_c0_attacks,
+    evaluate_on_c0_attacks,
+)
 from darwin_ann.c1 import load_c1
 from darwin_ann.config import ModelConfig
 from darwin_ann.metrics import (
@@ -51,36 +57,153 @@ def build_metrics_records(
 ) -> list[dict[str, Any]]:
     """Return one clean row and one row per attack, without writing anything."""
 
-    run_path = Path(run_manifest_path)
-    manifest = read_json_object(run_path, code="missing_run_manifest")
-    verify_run_manifest(manifest, run_path)
+    attack_path = Path(attack_manifest_path)
+    attacks = read_json_object(attack_path, code="missing_attack_manifest")
+    verify_attack_manifest(attacks, attack_path)
+
+    member = _read_member(Path(run_manifest_path), attacks)
+    cache_dir = Path(results_dir) if results_dir is not None else attack_path.parent.parent
+    common = _member_common(member, attack_path, attacks)
+
+    if member.problems:
+        return _invalid_records(
+            member.manifest,
+            attacks,
+            common=common,
+            reason=",".join(member.problems),
+        )
+    try:
+        model = _load_member_model(member)
+    except ProvenanceError as exc:
+        return _invalid_records(
+            member.manifest,
+            attacks,
+            common=common,
+            reason=exc.code,
+        )
+
+    evaluations = evaluate_on_c0_attacks(
+        model,
+        attack_path,
+        results_dir=cache_dir,
+        device=_member_device(member),
+    )
+    return _records_from_evaluations(
+        evaluations,
+        exp_id=str(member.manifest["exp_id"]),
+        seed=int(member.manifest["seed"]),
+        common=common,
+    )
+
+
+def build_ensemble_metrics_records(
+    member_manifest_paths: list[str | Path],
+    attack_manifest_path: str | Path,
+    *,
+    results_dir: str | Path | None = None,
+    weights: list[float] | None = None,
+) -> list[dict[str, Any]]:
+    """Return ensemble rows combining member logits over the same attacks.
+
+    Every member is verified against the attack manifest exactly as in
+    :func:`build_metrics_records`; any member problem invalidates the whole
+    ensemble instead of publishing rows from the surviving members. The
+    bootstrap/trivial-baseline seed is the first member's seed.
+    """
+
+    if len(member_manifest_paths) < 2:
+        raise ValueError("Un ensemble requiere al menos dos runs")
 
     attack_path = Path(attack_manifest_path)
     attacks = read_json_object(attack_path, code="missing_attack_manifest")
     verify_attack_manifest(attacks, attack_path)
 
+    members = [_read_member(Path(path), attacks) for path in member_manifest_paths]
+    exp_ids = [str(member.manifest["exp_id"]) for member in members]
+    if len(set(exp_ids)) != len(exp_ids):
+        raise ValueError("Los runs del ensemble no pueden repetirse")
+    ensemble_id = "ENSEMBLE-" + "-".join(exp_ids)
+    cache_dir = Path(results_dir) if results_dir is not None else attack_path.parent.parent
+    common: dict[str, Any] = {
+        "schema_version": METRICS_SCHEMA_VERSION,
+        "model": "Ensemble",
+        "run_manifest": None,
+        "member_run_manifests": [str(member.run_path) for member in members],
+        "attack_manifest": str(attack_path),
+        "weights_sha256": None,
+        "generator_model_hash": attacks.get("model_hash"),
+        "source_exp_id": attacks.get("source_exp_id"),
+    }
+    pseudo_manifest = {"exp_id": ensemble_id}
+
+    problems = [
+        f"{member.manifest['exp_id']}:{problem}"
+        for member in members
+        for problem in member.problems
+    ]
+    if problems:
+        return _invalid_records(
+            pseudo_manifest,
+            attacks,
+            common=common,
+            reason=";".join(problems),
+        )
+
+    models: list[nn.Module] = []
+    for member in members:
+        try:
+            models.append(_load_member_model(member))
+        except ProvenanceError as exc:
+            return _invalid_records(
+                pseudo_manifest,
+                attacks,
+                common=common,
+                reason=f"{member.manifest['exp_id']}:{exc.code}",
+            )
+
+    evaluations = evaluate_ensemble_on_c0_attacks(
+        models,
+        attack_path,
+        results_dir=cache_dir,
+        device=_member_device(members[0]),
+        weights=weights,
+    )
+    return _records_from_evaluations(
+        evaluations,
+        exp_id=ensemble_id,
+        seed=int(members[0].manifest["seed"]),
+        common=common,
+    )
+
+
+@dataclass(frozen=True)
+class _Member:
+    """One verified-against-attacks run manifest and its provenance problems."""
+
+    manifest: dict[str, Any]
+    run_path: Path
+    weights_path: Path
+    current_weights: str | None
+    is_c1: bool
+    source_exp_id: str | None
+    source_hash: str | None
+    problems: tuple[str, ...]
+
+
+def _read_member(run_path: Path, attacks: dict[str, Any]) -> _Member:
+    manifest = read_json_object(run_path, code="missing_run_manifest")
+    verify_run_manifest(manifest, run_path)
+
     weights_path = Path(manifest["weights"]["path"])
     current_weights = sha256_path(weights_path)
     recorded_weights = manifest["weights"].get("sha256")
     is_c1 = is_c1_checkpoint(weights_path)
-    model_kind = "C1" if is_c1 else "C0"
     source_exp_id, source_hash, source_problem = _source_model_hash(
         manifest,
         run_path,
         recorded_weights=recorded_weights,
         is_c1=is_c1,
     )
-    cache_dir = Path(results_dir) if results_dir is not None else attack_path.parent.parent
-
-    common: dict[str, Any] = {
-        "schema_version": METRICS_SCHEMA_VERSION,
-        "model": model_kind,
-        "run_manifest": str(run_path),
-        "attack_manifest": str(attack_path),
-        "weights_sha256": current_weights,
-        "generator_model_hash": attacks.get("model_hash"),
-        "source_exp_id": attacks.get("source_exp_id"),
-    }
 
     problems: list[str] = []
     if current_weights is None or current_weights != recorded_weights:
@@ -96,38 +219,44 @@ def build_metrics_records(
         problems.append("attack_split_mismatch")
     if attacks.get("model_hash") != source_hash:
         problems.append("attack_generator_mismatch")
-    if problems:
-        return _invalid_records(
-            manifest,
-            attacks,
-            common=common,
-            reason=",".join(problems),
-        )
 
-    try:
-        model = _load_model(
-            manifest,
-            weights_path,
-            is_c1=is_c1,
-            source_exp_id=source_exp_id,
-            source_weights_sha256=source_hash,
-        )
-    except ProvenanceError as exc:
-        return _invalid_records(
-            manifest,
-            attacks,
-            common=common,
-            reason=exc.code,
-        )
-
-    records = _evaluate_records(
-        model,
-        manifest,
-        attacks,
-        cache_dir,
-        common=common,
+    return _Member(
+        manifest=manifest,
+        run_path=run_path,
+        weights_path=weights_path,
+        current_weights=current_weights,
+        is_c1=is_c1,
+        source_exp_id=source_exp_id,
+        source_hash=source_hash,
+        problems=tuple(problems),
     )
-    return records
+
+
+def _member_common(member: _Member, attack_path: Path, attacks: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": METRICS_SCHEMA_VERSION,
+        "model": "C1" if member.is_c1 else "C0",
+        "run_manifest": str(member.run_path),
+        "member_run_manifests": [str(member.run_path)],
+        "attack_manifest": str(attack_path),
+        "weights_sha256": member.current_weights,
+        "generator_model_hash": attacks.get("model_hash"),
+        "source_exp_id": attacks.get("source_exp_id"),
+    }
+
+
+def _member_device(member: _Member) -> str:
+    return str(member.manifest["config"].get("training", {}).get("device", "auto"))
+
+
+def _load_member_model(member: _Member) -> nn.Module:
+    return _load_model(
+        member.manifest,
+        member.weights_path,
+        is_c1=member.is_c1,
+        source_exp_id=member.source_exp_id,
+        source_weights_sha256=member.source_hash,
+    )
 
 
 def write_metrics_records(
@@ -182,20 +311,13 @@ def _attack_coverage(evaluation: Any) -> dict[str, float | int]:
     }
 
 
-def _evaluate_records(
-    model: nn.Module,
-    manifest: dict[str, Any],
-    attacks: dict[str, Any],
-    cache_dir: Path,
+def _records_from_evaluations(
+    evaluations: list[AttackEvaluation],
     *,
+    exp_id: str,
+    seed: int,
     common: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    evaluations = evaluate_on_c0_attacks(
-        model,
-        common["attack_manifest"],
-        results_dir=cache_dir,
-        device=manifest["config"].get("training", {}).get("device", "auto"),
-    )
     if not evaluations:
         raise ValueError("El manifiesto de ataques no produjo evaluaciones")
     labels = evaluations[0].labels
@@ -206,7 +328,7 @@ def _evaluate_records(
     n_positive = int((labels == 1).sum().item())
     n_clean_correct_positive = int((clean_correct_mask & (labels == 1)).sum().item())
     n_clean_correct_negative = int((clean_correct_mask & (labels == 0)).sum().item())
-    baseline = compute_trivial_baseline(labels, seed=int(manifest["seed"]))
+    baseline = compute_trivial_baseline(labels, seed=seed)
     n_clean_correct = int((clean_logits.argmax(dim=-1) == labels).sum().item())
     quality = evaluate_quality_gate(
         clean_auc,
@@ -217,7 +339,8 @@ def _evaluate_records(
 
     clean_record = {
         **common,
-        "exp_id": manifest["exp_id"],
+        **_ensemble_fields(None),
+        "exp_id": exp_id,
         "attack": "None",
         # A clean row belongs to the model run, not to one attack manifest.
         "attack_manifest": None,
@@ -255,15 +378,16 @@ def _evaluate_records(
             clean_logits,
             evaluation.adv_logits,
             labels,
-            seed=int(manifest["seed"]),
+            seed=seed,
             groups=evaluation.groups,
         )
         row_valid = metrics.n_clean_correct > 0
         records.append(
             {
                 **common,
+                **_ensemble_fields(evaluation),
                 "exp_id": metric_id(
-                    manifest["exp_id"],
+                    exp_id,
                     evaluation.attack,
                     evaluation.epsilon,
                     evaluation.iterations,
@@ -295,6 +419,24 @@ def _evaluate_records(
     return records
 
 
+def _ensemble_fields(evaluation: AttackEvaluation | None) -> dict[str, float | None]:
+    """Ensemble diagnostics, or explicit ``None`` for single-model rows."""
+
+    if not isinstance(evaluation, EnsembleAttackEvaluation):
+        return {
+            "agreement_clean": None,
+            "agreement_adv": None,
+            "mean_std_probabilities_clean": None,
+            "mean_std_probabilities_adv": None,
+        }
+    return {
+        "agreement_clean": evaluation.agreement_clean,
+        "agreement_adv": evaluation.agreement_adv,
+        "mean_std_probabilities_clean": evaluation.mean_std_probabilities_clean,
+        "mean_std_probabilities_adv": evaluation.mean_std_probabilities_adv,
+    }
+
+
 def _invalid_records(
     manifest: dict[str, Any],
     attacks: dict[str, Any],
@@ -304,6 +446,7 @@ def _invalid_records(
 ) -> list[dict[str, Any]]:
     base = {
         **common,
+        **_ensemble_fields(None),
         "clean_auc": None,
         "adv_auc": None,
         "clean_auprc": None,
@@ -416,6 +559,7 @@ def _load_model(
 
 
 __all__ = [
+    "build_ensemble_metrics_records",
     "build_metrics_records",
     "metric_id",
     "write_metrics_records",

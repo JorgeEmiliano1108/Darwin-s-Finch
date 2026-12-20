@@ -13,6 +13,7 @@ from darwin_ann.artifacts import write_once_json
 from darwin_ann.attack import AttackContext, run_attack, write_attack_run_manifest
 from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.metrics_report import (
+    build_ensemble_metrics_records,
     build_metrics_records,
     metric_id,
     write_metrics_records,
@@ -269,6 +270,45 @@ def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
     assert all(record["uncertainty"] is None for record in records)
     assert all(record["sanity_threshold"] is None for record in records)
     assert "weights_changed" in records[0]["reason"]
+
+
+def test_ensemble_metrics_combine_member_runs(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+
+    records = build_ensemble_metrics_records([manifest_path, c1_manifest], attack_path)
+
+    assert [record["attack"] for record in records] == ["None", "FGSM"]
+    assert all(record["valid"] is True for record in records)
+    assert all(record["model"] == "Ensemble" for record in records)
+    assert records[0]["exp_id"].startswith("ENSEMBLE-")
+    assert records[0]["run_manifest"] is None
+    assert len(records[0]["member_run_manifests"]) == 2
+    assert records[0]["agreement_clean"] is None
+    assert 0.0 <= records[1]["agreement_clean"] <= 1.0
+    assert 0.0 <= records[1]["agreement_adv"] <= 1.0
+    assert records[1]["mean_std_probabilities_adv"] >= 0.0
+    assert records[1]["generator_model_hash"] == c0_hash
+    assert records[1]["uncertainty"]["unit"] == "group"
+
+
+def test_ensemble_metrics_reject_a_tampered_member(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+    (tmp_path / "models" / "c1" / "EXP-C1" / "stale.txt").write_text("changed", encoding="utf-8")
+
+    records = build_ensemble_metrics_records([manifest_path, c1_manifest], attack_path)
+
+    assert all(record["valid"] is False for record in records)
+    assert all(record["asr"] is None for record in records)
+    assert "weights_changed" in records[0]["reason"]
+
+
+def test_ensemble_metrics_requires_two_members(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+
+    with pytest.raises(ValueError, match="al menos dos"):
+        build_ensemble_metrics_records([manifest_path], attack_path)
 
 
 def test_attack_generator_mismatch_does_not_publish_metrics(tmp_path: Path) -> None:

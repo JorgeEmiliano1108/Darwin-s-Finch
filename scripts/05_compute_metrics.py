@@ -14,7 +14,11 @@ _SRC = _PROJECT_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from darwin_ann.metrics_report import build_metrics_records, write_metrics_records
+from darwin_ann.metrics_report import (
+    build_ensemble_metrics_records,
+    build_metrics_records,
+    write_metrics_records,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -23,7 +27,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--run",
         required=True,
         type=Path,
-        help="Path to results/runs/{exp_id}/run_manifest.json",
+        action="append",
+        help="Path to results/runs/{exp_id}/run_manifest.json (repeat for ensembles)",
+    )
+    parser.add_argument(
+        "--ensemble",
+        action="store_true",
+        help="Combine the --run members into one ensemble evaluation (requires >= 2 runs)",
     )
     parser.add_argument(
         "--attacks",
@@ -42,7 +52,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    records = build_metrics_records(args.run, args.attacks)
+    if args.ensemble:
+        records = build_ensemble_metrics_records(args.run, args.attacks)
+    elif len(args.run) == 1:
+        records = build_metrics_records(args.run[0], args.attacks)
+    else:
+        raise ValueError("Pasa --ensemble para combinar varios --run o usa un solo --run")
     paths = write_metrics_records(records, args.metrics_dir)
     print(
         json.dumps(
