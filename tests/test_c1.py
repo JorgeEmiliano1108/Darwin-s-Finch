@@ -126,6 +126,26 @@ def test_load_c1_roundtrip_reproduces_logits(tmp_path: Path) -> None:
     assert torch.allclose(expected, actual, atol=1e-6)
 
 
+def test_load_c1_roundtrip_preserves_homeostasis(tmp_path: Path) -> None:
+    result = _build(
+        tmp_path,
+        _mock_model(),
+        _train_config(tmp_path),
+        _plasticity(homeostasis=True, homeostasis_coefficient=0.5),
+    )
+
+    payload = json.loads((result.weights_directory / "plasticity.json").read_text(encoding="utf-8"))
+    assert payload["homeostasis"] is True
+    assert payload["homeostasis_coefficient"] == 0.5
+
+    loaded = load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
+    input_ids = torch.randint(1, 5, (6, 16))
+    attention_mask = torch.ones_like(input_ids)
+    expected = predict_logits(result.c1.model, input_ids, attention_mask)
+    actual = predict_logits(loaded, input_ids, attention_mask)
+    assert torch.allclose(expected, actual, atol=1e-6)
+
+
 def test_load_c1_rejects_a_missing_sidecar(tmp_path: Path) -> None:
     result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
     (result.weights_directory / "plasticity.json").unlink()

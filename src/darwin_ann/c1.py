@@ -26,7 +26,7 @@ from darwin_ann.artifacts import sha256_file, write_once_json, write_once_yaml
 from darwin_ann.config import AppConfig, ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.evaluation import evaluate
 from darwin_ann.model import build_c0
-from darwin_ann.plasticity import C1Result, build_c1, save_masks, wrap_with_masks
+from darwin_ann.plasticity import C1Result, apply_homeostasis, build_c1, save_masks, wrap_with_masks
 from darwin_ann.provenance import (
     C1_SCHEMA_VERSION,
     DIVERSITY_MASKS_NAME,
@@ -177,6 +177,15 @@ def load_c1(
         raise ProvenanceError(
             "invalid_c1_weights", f"El checkpoint {checkpoint} no es válido: {exc}"
         ) from exc
+    # Homeostasis hooks are not part of the state dict; reapply them so a
+    # reloaded C1.1 reproduces the model that was saved (ADR-0018/0024).
+    if sidecar.plasticity.get("homeostasis") is True:
+        model = apply_homeostasis(
+            model,
+            coefficient=float(sidecar.plasticity["homeostasis_coefficient"]),
+            target_mean=float(sidecar.plasticity.get("homeostasis_target_mean", 0.0)),
+            target_variance=float(sidecar.plasticity.get("homeostasis_target_variance", 1.0)),
+        ).model
     model.eval()
     return model
 
@@ -201,6 +210,10 @@ def _write_c1_sidecars(
         "noise_std": c1.noise_std,
         "mask_ratio": c1.mask_ratio,
         "recovery_epochs": plasticity.recovery_epochs,
+        "homeostasis": plasticity.homeostasis,
+        "homeostasis_coefficient": plasticity.homeostasis_coefficient,
+        "homeostasis_target_mean": plasticity.homeostasis_target_mean,
+        "homeostasis_target_variance": plasticity.homeostasis_target_variance,
         "seed": c1.seed,
         "n_pruned": c1.n_pruned,
         "n_eligible": c1.n_eligible,

@@ -231,6 +231,7 @@ def load_c1_sidecar(
             "invalid_c1_sidecar",
             f"El sidecar {plasticity_path} no declara un source_weights_sha256 SHA-256",
         )
+    _validate_homeostasis(payload, plasticity_path)
 
     pruning_path = path / PRUNING_MASKS_NAME
     diversity_path = path / DIVERSITY_MASKS_NAME
@@ -289,6 +290,37 @@ def load_c1_sidecar(
         source_exp_id=source_exp_id,
         source_weights_sha256=source_hash,
     )
+
+
+def _validate_homeostasis(payload: dict[str, Any], plasticity_path: Path) -> None:
+    """Validate optional homeostasis fields; legacy sidecars declare none."""
+
+    if "homeostasis" not in payload:
+        return
+    if not isinstance(payload["homeostasis"], bool):
+        raise ProvenanceError(
+            "invalid_c1_sidecar", f"El sidecar {plasticity_path} declara una homeóstasis inválida"
+        )
+    if not payload["homeostasis"]:
+        return
+    coefficient = payload.get("homeostasis_coefficient")
+    target_mean = payload.get("homeostasis_target_mean")
+    target_variance = payload.get("homeostasis_target_variance")
+    valid = (
+        isinstance(coefficient, (int, float))
+        and not isinstance(coefficient, bool)
+        and 0.0 <= float(coefficient) <= 1.0
+        and isinstance(target_mean, (int, float))
+        and not isinstance(target_mean, bool)
+        and isinstance(target_variance, (int, float))
+        and not isinstance(target_variance, bool)
+        and float(target_variance) > 0.0
+    )
+    if not valid:
+        raise ProvenanceError(
+            "invalid_c1_sidecar",
+            f"El sidecar {plasticity_path} declara parámetros de homeóstasis inválidos",
+        )
 
 
 def _verify_mask_hash(
