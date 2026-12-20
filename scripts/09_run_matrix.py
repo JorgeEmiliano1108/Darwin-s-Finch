@@ -42,6 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=3600,
         help="Tiempo máximo por trial antes de abortar (por defecto 3600)",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Valida y reutiliza los trials ya escritos en lugar de reejecutarlos",
+    )
     return parser
 
 
@@ -128,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         execute,
         output_dir=output,
         budget_gpu_hours=matrix.get("budget_gpu_hours"),
+        resume=args.resume,
     )
     print(f"matriz ejecutada: {len(specs)} trials en {output}")
     return 0

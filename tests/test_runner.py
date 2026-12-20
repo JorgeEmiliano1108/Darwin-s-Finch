@@ -121,6 +121,89 @@ def test_run_matrix_rejects_an_empty_matrix(tmp_path: Path) -> None:
         run_matrix([], lambda _: {"auc": 0.5}, output_dir=tmp_path)
 
 
+def _write_trial(
+    directory: Path,
+    spec: TrialSpec,
+    metrics: dict[str, float],
+    elapsed_seconds: float,
+    *,
+    filename_spec: TrialSpec | None = None,
+) -> Path:
+    target = directory / "trials" / f"{(filename_spec or spec).trial_id}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = TrialRecord(spec, metrics, elapsed_seconds).to_dict()
+    target.write_text(json.dumps(payload), encoding="utf-8")
+    return target
+
+
+def test_run_matrix_resumes_written_trials_without_reexecuting(tmp_path: Path) -> None:
+    specs = build_trial_matrix(["C0"], [1], [0, 1])
+    _write_trial(tmp_path, specs[0], {"auc": 0.5}, 1800.0)
+    executed: list[TrialSpec] = []
+    times = iter([0.0, 600.0])
+
+    records = run_matrix(
+        specs,
+        lambda spec: executed.append(spec) or {"auc": 0.6},
+        output_dir=tmp_path,
+        clock=lambda: next(times),
+        resume=True,
+    )
+
+    assert executed == [specs[1]]
+    assert [record.metrics["auc"] for record in records] == [0.5, 0.6]
+    summary = json.loads((tmp_path / "aggregates.json").read_text(encoding="utf-8"))
+    assert summary["total_gpu_hours"] == pytest.approx((1800.0 + 600.0) / 3600.0)
+    assert summary["n_trials"] == 2
+
+
+def test_run_matrix_refuses_existing_trials_without_resume(tmp_path: Path) -> None:
+    spec = TrialSpec("C0", 1, 0)
+    _write_trial(tmp_path, spec, {"auc": 0.5}, 10.0)
+    executed: list[TrialSpec] = []
+
+    with pytest.raises(FileExistsError, match="resume"):
+        run_matrix(
+            [spec],
+            lambda item: executed.append(item) or {"auc": 0.6},
+            output_dir=tmp_path,
+        )
+
+    assert executed == []
+
+
+def test_run_matrix_resume_rejects_a_trial_from_another_spec(tmp_path: Path) -> None:
+    spec = TrialSpec("C0", 1, 0)
+    _write_trial(
+        tmp_path,
+        TrialSpec("C1", 1, 0),
+        {"auc": 0.5},
+        10.0,
+        filename_spec=spec,
+    )
+
+    with pytest.raises(ValueError, match="no coincide"):
+        run_matrix([spec], lambda _: {"auc": 0.6}, output_dir=tmp_path, resume=True)
+
+
+def test_run_matrix_resume_counts_prior_hours_against_the_budget(tmp_path: Path) -> None:
+    specs = build_trial_matrix(["C0"], [1], [0, 1])
+    _write_trial(tmp_path, specs[0], {"auc": 0.5}, 3600.0)
+    times = iter([0.0, 1800.0])
+
+    with pytest.raises(BudgetExceededError):
+        run_matrix(
+            specs,
+            lambda _: {"auc": 0.6},
+            output_dir=tmp_path,
+            budget_gpu_hours=1.2,
+            clock=lambda: next(times),
+            resume=True,
+        )
+
+    assert (tmp_path / "trials" / f"{specs[1].trial_id}.json").exists()
+
+
 def test_aggregate_records_reports_mean_std_ci_and_cost() -> None:
     records = [
         TrialRecord(TrialSpec("C0", seed, 0), {"auc": value}, 3600.0)

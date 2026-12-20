@@ -202,6 +202,45 @@ def aggregate_records(
     return tuple(results)
 
 
+def _read_trial_record(path: Path, spec: TrialSpec) -> TrialRecord:
+    """Reload a written trial only when its identity and payload are intact.
+
+    Fail-closed: a trial from another spec, a non-numeric metric or a
+    ``gpu_hours`` that does not match ``elapsed_seconds`` raises instead of
+    being silently reused.
+    """
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"El trial {path} no es un objeto JSON")
+    for key, expected in spec.to_dict().items():
+        if payload.get(key) != expected:
+            raise ValueError(
+                f"El trial {path} no coincide con la especificación: "
+                f"{key}={payload.get(key)!r}, esperado {expected!r}"
+            )
+    metrics = payload.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError(f"El trial {path} no declara métricas")
+    elapsed = payload.get("elapsed_seconds")
+    if isinstance(elapsed, bool) or not isinstance(elapsed, int | float):
+        raise ValueError(f"El trial {path} no declara elapsed_seconds numérico")
+    record = TrialRecord(
+        spec=spec,
+        metrics={str(name): float(value) for name, value in metrics.items()},
+        elapsed_seconds=float(elapsed),
+    )
+    recorded_hours = payload.get("gpu_hours")
+    if recorded_hours is not None and not math.isclose(
+        float(recorded_hours), record.gpu_hours, rel_tol=0.0, abs_tol=1e-9
+    ):
+        raise ValueError(
+            f"El trial {path} declara gpu_hours={recorded_hours} pero "
+            f"elapsed_seconds={elapsed} implica {record.gpu_hours}"
+        )
+    return record
+
+
 def run_matrix(
     specs: Sequence[TrialSpec],
     execute: Callable[[TrialSpec], Mapping[str, float]],
@@ -209,12 +248,17 @@ def run_matrix(
     output_dir: str | Path,
     budget_gpu_hours: float | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    resume: bool = False,
 ) -> tuple[TrialRecord, ...]:
     """Execute every trial, persist it write-once and enforce the budget.
 
     ``execute`` returns the metrics of one trial; the runner measures elapsed
     time (via ``clock``), writes ``trials/{trial_id}.json`` and stops with
     ``BudgetExceededError`` when the accumulated GPU-hours exceed the budget.
+
+    With ``resume=True`` an already written trial is reloaded and validated
+    instead of executed, and its GPU-hours count against the budget. Without
+    ``resume`` an existing trial aborts before spending any compute.
     """
 
     if not specs:
@@ -229,15 +273,24 @@ def run_matrix(
     records: list[TrialRecord] = []
     total_gpu_hours = 0.0
     for spec in specs:
-        started = clock()
-        metrics = execute(spec)
-        elapsed = clock() - started
-        record = TrialRecord(
-            spec=spec,
-            metrics={name: float(value) for name, value in metrics.items()},
-            elapsed_seconds=elapsed,
-        )
-        write_once_json(directory / "trials" / f"{spec.trial_id}.json", record.to_dict())
+        trial_path = directory / "trials" / f"{spec.trial_id}.json"
+        if trial_path.exists():
+            if not resume:
+                raise FileExistsError(
+                    f"El trial {trial_path} ya existe; relanza con resume=True "
+                    "para validarlo y continuar"
+                )
+            record = _read_trial_record(trial_path, spec)
+        else:
+            started = clock()
+            metrics = execute(spec)
+            elapsed = clock() - started
+            record = TrialRecord(
+                spec=spec,
+                metrics={name: float(value) for name, value in metrics.items()},
+                elapsed_seconds=elapsed,
+            )
+            write_once_json(trial_path, record.to_dict())
         records.append(record)
         total_gpu_hours += record.gpu_hours
         if budget_gpu_hours is not None and total_gpu_hours > budget_gpu_hours:
