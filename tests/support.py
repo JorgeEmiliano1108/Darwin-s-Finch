@@ -25,7 +25,7 @@ __all__ = [
 
 
 def make_synthetic_df(
-    n_guides: int = 12,
+    n_guides: int = 20,
     records_per_guide: int = 5,
     seed: int = 0,
 ) -> pd.DataFrame:
@@ -85,7 +85,7 @@ def make_data_config(tmp_path: Path, **overrides: object) -> DataConfig:
 
 def make_loaders(
     tmp_path: Path,
-    n_guides: int = 12,
+    n_guides: int = 20,
     records_per_guide: int = 5,
     **overrides: object,
 ) -> dict[str, DataLoader]:

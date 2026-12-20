@@ -120,6 +120,102 @@ def normalize_circle_seq_table(
 
 
 @dataclass(frozen=True)
+class Yan2020BenchmarkSource:
+    """Yan et al. (2020) NAR benchmark, Supplementary Table 6 (test set).
+
+    The benchmark merges off-target sites detected by several assays
+    (CIRCLE-seq, Digenome-seq, SITE-Seq, GUIDE-seq, HTGTS, ...). One row is one
+    predicted or detected off-target sequence for one guide in one cell line,
+    so ``source_assay`` records the composite benchmark, not a single wet-lab
+    assay (ADR-0023).
+    """
+
+    name: str = "yan-2020-nar-benchmark"
+    version: str = "2020-11-02"
+    license: str = "CC BY 4.0"
+
+    def read(self, path: str | Path) -> pd.DataFrame:
+        return normalize_yan2020_table(pd.read_csv(Path(path)))
+
+
+def normalize_yan2020_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Map the Yan et al. (2020) benchmark to exactly ``REQUIRED_COLUMNS``.
+
+    The published sequences are 23 nt (20-nt protospacer plus PAM), so the PAM
+    is trimmed. The contract forbids duplicate ``(guide_seq, target_seq)``
+    pairs: duplicates are collapsed to one row, a pair is positive if any cell
+    line detected it, and ``guide_id`` keeps every contributing cell line.
+    When a pair appears at several loci, the first coordinate in a
+    deterministic order is kept; the pair identity is the sequence.
+    """
+
+    required = {"gRNA", "OTS", "Chr", "Strand", "Start", "Label", "Cell"}
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise ValueError(f"Faltan columnas del benchmark NAR 2020: {missing}")
+    if df.empty:
+        raise ValueError("La tabla del benchmark NAR 2020 está vacía")
+
+    work = df.copy()
+    for column in ("gRNA", "OTS"):
+        work[column] = work[column].astype(str).str.strip().str.upper()
+        invalid_chars = ~work[column].str.fullmatch(r"[ACGT]+")
+        if bool(invalid_chars.any()):
+            raise ValueError(f"{column} contiene caracteres fuera de ACGT")
+        invalid_length = ~work[column].str.len().isin({20, 23})
+        if bool(invalid_length.any()):
+            lengths = sorted(work.loc[invalid_length, column].str.len().unique().tolist())
+            raise ValueError(
+                f"{column} debe medir 23 nt (guía + PAM) o 20 nt; longitudes vistas: {lengths}"
+            )
+        work[column] = work[column].str[:20]
+
+    work = work.rename(columns={"gRNA": "guide_seq", "OTS": "target_seq", "Chr": "chrom"})
+    work["label"] = pd.to_numeric(work["Label"], errors="raise")
+    if not work["label"].isin([0, 1]).all():
+        raise ValueError("label debe ser 0 o 1")
+    work["label"] = work["label"].astype("int8")
+    work["chrom"] = work["chrom"].astype(str).str.strip()
+    work["chrom"] = work["chrom"].map(
+        lambda value: value if value.lower().startswith("chr") else f"chr{value}"
+    )
+    work["pos"] = pd.to_numeric(work["Start"], errors="raise").astype("int64")
+    work["strand"] = work["Strand"].astype(str).str.strip()
+    if not work["strand"].isin({"+", "-"}).all():
+        raise ValueError("strand debe ser '+' o '-'")
+    work["cell"] = work["Cell"].astype(str).str.strip()
+    if work["cell"].str.len().eq(0).any():
+        raise ValueError("Cell no puede estar vacío")
+
+    ordered = work.sort_values(
+        ["guide_seq", "target_seq", "label", "chrom", "pos", "strand", "cell"],
+        ascending=[True, True, False, True, True, True, True],
+        kind="stable",
+    )
+    grouped = ordered.groupby(["guide_seq", "target_seq"], sort=True)
+    frame = pd.DataFrame(
+        {
+            "label": grouped["label"].max(),
+            "chrom": grouped["chrom"].first(),
+            "pos": grouped["pos"].first(),
+            "strand": grouped["strand"].first(),
+            "cells": grouped["cell"].agg(lambda values: "+".join(sorted(set(values)))),
+        }
+    ).reset_index()
+    frame["guide_id"] = frame["guide_seq"] + ":" + frame["cells"]
+    frame["record_id"] = [
+        "YN-" + hashlib.sha256(f"{guide}|{target}".encode()).hexdigest()[:16]
+        for guide, target in zip(frame["guide_seq"], frame["target_seq"], strict=True)
+    ]
+    frame["mismatches"] = observed_mismatches(frame["guide_seq"], frame["target_seq"]).astype(
+        "int16"
+    )
+    frame["bulge_type"] = "none"
+    frame["source_assay"] = "Yan2020-benchmark"
+    return validate_circle_seq(frame.loc[:, list(REQUIRED_COLUMNS)])
+
+
+@dataclass(frozen=True)
 class NegativePolicy:
     """How to derive label-0 examples from a positives-only source (T-105).
 

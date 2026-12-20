@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -227,9 +227,9 @@ def validate_circle_seq(df: pd.DataFrame) -> pd.DataFrame:
     if not out["bulge_type"].isin(_BULGE_TYPES).all():
         raise ValueError(f"bulge_type debe ser uno de {sorted(_BULGE_TYPES)}")
 
-    out["source_assay"] = out["source_assay"].astype(str)
-    if not out["source_assay"].eq(_SOURCE_ASSAY).all():
-        raise ValueError(f"source_assay debe ser '{_SOURCE_ASSAY}'")
+    out["source_assay"] = out["source_assay"].astype(str).str.strip()
+    if out["source_assay"].str.len().eq(0).any():
+        raise ValueError("source_assay no puede estar vacío: declara el ensayo de origen")
 
     if out.duplicated(subset=["guide_seq", "target_seq"]).any():
         raise ValueError("Existen pares (guide_seq, target_seq) duplicados")
@@ -645,6 +645,36 @@ def _build_split_groups(df: pd.DataFrame, cfg: DataConfig) -> dict[str, str]:
     return {guide: find(guide) for guide in guides}
 
 
+def _near_duplicate_pairs(
+    left_targets: Iterable[str],
+    right_targets: Iterable[str],
+    identity: float,
+    *,
+    k: int = 8,
+) -> set[tuple[str, str]]:
+    """Return target pairs, one from each side, sharing at least ``identity``.
+
+    Candidates are prefiltered by shared k-mers so the scan stays linear in the
+    number of targets instead of comparing every pair.
+    """
+
+    right_sequences = sorted({str(seq) for seq in right_targets})
+    index: dict[str, set[str]] = {}
+    for sequence in right_sequences:
+        for kmer in _kmers(sequence, k):
+            index.setdefault(kmer, set()).add(sequence)
+
+    matches: set[tuple[str, str]] = set()
+    for sequence in sorted({str(seq) for seq in left_targets}):
+        candidates: set[str] = set()
+        for kmer in _kmers(sequence, k):
+            candidates |= index.get(kmer, set())
+        for other in candidates:
+            if _hamming_identity(sequence, other) >= identity:
+                matches.add((sequence, other))
+    return matches
+
+
 def _near_duplicate_targets(
     left: pd.DataFrame,
     right: pd.DataFrame,
@@ -652,27 +682,73 @@ def _near_duplicate_targets(
     *,
     k: int = 8,
 ) -> int:
-    """Count cross-split target pairs sharing at least ``identity``.
+    """Count cross-split target pairs sharing at least ``identity``."""
 
-    Candidates are prefiltered by shared k-mers so the scan stays linear in the
-    number of targets instead of comparing every pair.
+    return len(_near_duplicate_pairs(left["target_seq"], right["target_seq"], identity, k=k))
+
+
+def cross_guide_target_conflicts(
+    frame: pd.DataFrame,
+    *,
+    identity: float = 0.9,
+    k: int = 8,
+) -> tuple[tuple[str, str, str, str], ...]:
+    """Return near-duplicate target pairs owned by different guides.
+
+    Each item is ``(guide_a, guide_b, target_a, target_b)``. A guide-disjoint
+    split can still put ``target_a`` in train and ``target_b`` in test, so these
+    pairs are the residual leak that the target-identity gate rejects.
     """
 
-    right_sequences = sorted(set(str(seq) for seq in right["target_seq"]))
-    index: dict[str, set[str]] = {}
-    for sequence in right_sequences:
-        for kmer in _kmers(sequence, k):
-            index.setdefault(kmer, set()).add(sequence)
+    if not 0.0 < identity <= 1.0:
+        raise ValueError("identity debe estar en (0, 1]")
+    for column in ("guide_seq", "target_seq"):
+        if column not in frame.columns:
+            raise ValueError(f"Falta la columna {column}")
 
-    matches: set[tuple[str, str]] = set()
-    for sequence in sorted(set(str(seq) for seq in left["target_seq"])):
-        candidates: set[str] = set()
-        for kmer in _kmers(sequence, k):
-            candidates |= index.get(kmer, set())
-        for other in candidates:
-            if _hamming_identity(sequence, other) >= identity:
-                matches.add((sequence, other))
-    return len(matches)
+    by_guide = {str(guide): part for guide, part in frame.groupby("guide_seq", sort=True)}
+    guides = sorted(by_guide)
+    conflicts: set[tuple[str, str, str, str]] = set()
+    for index, first in enumerate(guides):
+        for second in guides[index + 1 :]:
+            for left, right in _near_duplicate_pairs(
+                by_guide[first]["target_seq"],
+                by_guide[second]["target_seq"],
+                identity,
+                k=k,
+            ):
+                conflicts.add((first, second, left, right))
+    return tuple(sorted(conflicts))
+
+
+def quarantine_cross_guide_targets(
+    frame: pd.DataFrame,
+    *,
+    identity: float = 0.9,
+    k: int = 8,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Drop every target involved in a cross-guide near-duplicate pair.
+
+    Removing both sides of each pair cannot create a new pair, so the returned
+    frame has no cross-guide conflict at ``identity``. The manifest records
+    exactly what was removed; the raw source is never modified.
+    """
+
+    conflicts = cross_guide_target_conflicts(frame, identity=identity, k=k)
+    quarantined = sorted({target for _, _, left, right in conflicts for target in (left, right)})
+    kept = frame[~frame["target_seq"].astype(str).isin(set(quarantined))].reset_index(drop=True)
+    if kept.empty:
+        raise ValueError("La cuarentena de targets vaciaría el dataset")
+    manifest: dict[str, Any] = {
+        "method": "cross_guide_target_quarantine",
+        "identity": identity,
+        "k": k,
+        "n_pairs": len(conflicts),
+        "n_targets": len(quarantined),
+        "n_records_removed": len(frame) - len(kept),
+        "targets": quarantined,
+    }
+    return kept, manifest
 
 
 def _kmers(sequence: str, k: int) -> set[str]:
@@ -1190,6 +1266,8 @@ def build_dataloaders(
             encodings=encodings,
             labels=split_df["label"].to_numpy(),
             guide_ids=split_df["guide_id"].tolist(),
+            record_ids=split_df["record_id"].tolist(),
+            guide_seqs=split_df["guide_seq"].tolist(),
         )
 
         generator = seeded_generator(cfg.seed, offset=offset)
@@ -1298,10 +1376,19 @@ def _frame_sha256(df: pd.DataFrame) -> str:
 
 
 class _CircleSeqDataset(Dataset):
-    def __init__(self, encodings: Any, labels: np.ndarray, guide_ids: list[str]) -> None:
+    def __init__(
+        self,
+        encodings: Any,
+        labels: np.ndarray,
+        guide_ids: list[str],
+        record_ids: list[str],
+        guide_seqs: list[str],
+    ) -> None:
         self.encodings = {key: torch.as_tensor(value) for key, value in dict(encodings).items()}
         self.labels = torch.as_tensor(labels, dtype=torch.long)
         self.guide_ids = list(guide_ids)
+        self.record_ids = list(record_ids)
+        self.guide_seqs = list(guide_seqs)
 
     def __len__(self) -> int:
         return int(self.labels.shape[0])
@@ -1310,4 +1397,6 @@ class _CircleSeqDataset(Dataset):
         item = {key: value[index] for key, value in self.encodings.items()}
         item["labels"] = self.labels[index]
         item["guide_id"] = self.guide_ids[index]
+        item["record_id"] = self.record_ids[index]
+        item["guide_seq"] = self.guide_seqs[index]
         return item

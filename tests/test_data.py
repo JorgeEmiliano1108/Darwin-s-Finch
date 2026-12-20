@@ -13,6 +13,7 @@ from darwin_ann.config import DataConfig, load_config
 from darwin_ann.data import (
     REQUIRED_COLUMNS,
     build_dataloaders,
+    cross_guide_target_conflicts,
     detect_split_leaks,
     generate_synthetic_circle_seq,
     load_circle_seq,
@@ -20,6 +21,7 @@ from darwin_ann.data import (
     plan_splits,
     prepare_folds,
     prepare_splits,
+    quarantine_cross_guide_targets,
     validate_circle_seq,
 )
 from darwin_ann.sources import NegativePolicy, build_labeled_dataset
@@ -188,13 +190,53 @@ def test_duplicate_sequence_pairs_are_rejected() -> None:
         validate_circle_seq(_frame(first, second))
 
 
+def test_cross_guide_target_conflicts_can_be_quarantined() -> None:
+    guide_a = "ACGTACGTACGTACGTACGT"
+    guide_b = "TTTTACGTACGTACGTACGT"
+    target_a = "ACGTACGTACGTACGTACGT"
+    target_b = "ACGTACGTACGTACGTACGA"  # un mismatch con target_a
+    frame = pd.DataFrame(
+        [
+            {"guide_seq": guide_a, "target_seq": target_a},
+            {"guide_seq": guide_a, "target_seq": "GGGGACGTACGTACGTACGT"},
+            {"guide_seq": guide_b, "target_seq": target_b},
+            {"guide_seq": guide_b, "target_seq": "CCCCACGTACGTACGTACGT"},
+        ]
+    )
+
+    conflicts = cross_guide_target_conflicts(frame, identity=0.9)
+    assert conflicts == ((guide_a, guide_b, target_a, target_b),)
+
+    kept, manifest = quarantine_cross_guide_targets(frame, identity=0.9)
+    assert cross_guide_target_conflicts(kept, identity=0.9) == ()
+    assert len(kept) == 2
+    assert manifest["n_pairs"] == 1
+    assert manifest["n_targets"] == 2
+    assert manifest["targets"] == sorted([target_a, target_b])
+
+
+def test_source_assay_is_declared_provenance_not_a_constant() -> None:
+    row = _row(source_assay="Yan2020-benchmark")
+
+    validated = validate_circle_seq(_frame(row))
+
+    assert validated.loc[0, "source_assay"] == "Yan2020-benchmark"
+
+
+def test_source_assay_cannot_be_empty() -> None:
+    row = _row(source_assay="  ")
+
+    with pytest.raises(ValueError, match="source_assay"):
+        validate_circle_seq(_frame(row))
+
+
 # ---------------------------------------------------------------------------
 # Splits
 # ---------------------------------------------------------------------------
 
 
 def test_prepare_splits_is_guide_disjoint_and_covers_everything(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     splits = prepare_splits(df, make_data_config(tmp_path))
 
     guides = {name: set(split["guide_id"]) for name, split in splits.items()}
@@ -265,7 +307,12 @@ def test_prepare_splits_requires_explicit_opt_in_for_relaxed_tolerance(
     tmp_path: Path,
 ) -> None:
     df = _dominant_frame()
-    cfg = make_data_config(tmp_path, relaxed_split_tolerance=True, target_identity=None)
+    cfg = make_data_config(
+        tmp_path,
+        relaxed_split_tolerance=True,
+        target_identity=None,
+        min_holdout_groups=1,
+    )
     splits = prepare_splits(df, cfg)
 
     manifest = json.loads((cfg.splits_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -284,7 +331,7 @@ def test_prepare_splits_manifest_separates_guides_from_unique_sequences(
     df.loc[mask, "guide_seq"] = shared
     df.loc[mask, "target_seq"] = [shared[:19] + base for base in "ACGT"[: int(mask.sum())]]
     df.loc[mask, "mismatches"] = 1
-    cfg = make_data_config(tmp_path, target_identity=None)
+    cfg = make_data_config(tmp_path, target_identity=None, min_holdout_groups=1)
     prepare_splits(df, cfg)
 
     manifest = json.loads((cfg.splits_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -297,7 +344,7 @@ def test_prepare_splits_manifest_separates_guides_from_unique_sequences(
 
 
 def test_prepare_splits_is_deterministic_for_a_seed(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     first = prepare_splits(df, make_data_config(tmp_path / "a"))
     second = prepare_splits(df, make_data_config(tmp_path / "b"))
 
@@ -306,7 +353,7 @@ def test_prepare_splits_is_deterministic_for_a_seed(tmp_path: Path) -> None:
 
 
 def test_prepare_splits_manifest_has_hashes_and_counts(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     prepare_splits(df, cfg)
 
@@ -328,7 +375,7 @@ def test_prepare_splits_manifest_has_hashes_and_counts(tmp_path: Path) -> None:
 
 
 def test_load_splits_round_trips_and_verifies_hashes(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     prepared = prepare_splits(df, cfg)
 
@@ -352,7 +399,7 @@ def test_load_splits_reports_missing_artifacts(tmp_path: Path) -> None:
 
 
 def test_plan_splits_is_pure(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
 
     plan = plan_splits(df, cfg)
@@ -363,7 +410,7 @@ def test_plan_splits_is_pure(tmp_path: Path) -> None:
 
 
 def test_load_splits_rejects_a_legacy_manifest(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     prepare_splits(df, cfg)
     path = cfg.splits_dir / "manifest.json"
@@ -376,7 +423,7 @@ def test_load_splits_rejects_a_legacy_manifest(tmp_path: Path) -> None:
 
 
 def test_load_splits_rejects_a_manifest_from_another_grouping(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     prepare_splits(
         df,
         make_data_config(tmp_path, homology_identity=0.8, relaxed_split_tolerance=True),
@@ -393,6 +440,15 @@ def test_min_holdout_groups_rejects_a_single_group_holdout(tmp_path: Path) -> No
         prepare_splits(df, make_data_config(tmp_path, min_holdout_groups=2))
 
 
+def test_default_min_holdout_groups_rejects_a_single_group_holdout(tmp_path: Path) -> None:
+    # The default must be the safe protocol (two groups per holdout), not one:
+    # a single-group holdout cannot derive cross-guide negatives.
+    df = make_synthetic_df(n_guides=6, records_per_guide=5)
+
+    with pytest.raises(ValueError, match="min_holdout_groups"):
+        prepare_splits(df, make_data_config(tmp_path))
+
+
 def test_prepare_splits_requires_three_guides(tmp_path: Path) -> None:
     df = make_synthetic_df(n_guides=2, records_per_guide=5)
 
@@ -406,7 +462,7 @@ def test_prepare_splits_requires_three_guides(tmp_path: Path) -> None:
 
 
 def test_build_dataloaders_shapes(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
     loaders = build_dataloaders(splits, CharTokenizer(), cfg)
@@ -419,10 +475,12 @@ def test_build_dataloaders_shapes(tmp_path: Path) -> None:
         assert batch["labels"].shape == (batch["input_ids"].shape[0],)
         assert batch["labels"].dtype == torch.long
         assert batch["attention_mask"].dtype == torch.long
+        assert len(batch["record_id"]) == batch["input_ids"].shape[0]
+        assert len(batch["guide_seq"]) == batch["input_ids"].shape[0]
 
 
 def test_build_dataloaders_does_not_touch_split_artifacts(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
     before = {
@@ -438,7 +496,7 @@ def test_build_dataloaders_does_not_touch_split_artifacts(tmp_path: Path) -> Non
 
 
 def test_build_dataloaders_rejects_missing_split_names(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
 
@@ -525,7 +583,12 @@ def _homology_sequences() -> dict[str, str]:
 
 def test_homology_keeps_similar_guides_in_the_same_split(tmp_path: Path) -> None:
     df = _grouped_frame(_homology_sequences())
-    cfg = make_data_config(tmp_path, homology_identity=0.8, relaxed_split_tolerance=True)
+    cfg = make_data_config(
+        tmp_path,
+        homology_identity=0.8,
+        relaxed_split_tolerance=True,
+        min_holdout_groups=1,
+    )
 
     splits = prepare_splits(df, cfg)
     location = {guide: name for name, split in splits.items() for guide in split["guide_id"]}
@@ -536,7 +599,12 @@ def test_homology_keeps_similar_guides_in_the_same_split(tmp_path: Path) -> None
 
 def test_homology_split_keeps_chromosomes_disjoint(tmp_path: Path) -> None:
     df = _grouped_frame(_homology_sequences())
-    cfg = make_data_config(tmp_path, homology_identity=0.8, relaxed_split_tolerance=True)
+    cfg = make_data_config(
+        tmp_path,
+        homology_identity=0.8,
+        relaxed_split_tolerance=True,
+        min_holdout_groups=1,
+    )
 
     splits = prepare_splits(df, cfg)
     chromosomes = {name: set(split["chrom"]) for name, split in splits.items()}
@@ -567,6 +635,7 @@ def test_chromosome_holdout_lands_in_test(tmp_path: Path) -> None:
         homology_identity=0.95,
         holdout_chromosomes=("chr3",),
         target_identity=None,
+        min_holdout_groups=1,
     )
 
     splits = prepare_splits(df, cfg)
@@ -579,7 +648,11 @@ def test_chromosome_holdout_lands_in_test(tmp_path: Path) -> None:
 def test_homology_manifest_records_grouping(tmp_path: Path) -> None:
     df = _grouped_frame(_homology_sequences())
     cfg = make_data_config(
-        tmp_path, homology_identity=0.8, holdout_chromosomes=("chr1",), relaxed_split_tolerance=True
+        tmp_path,
+        homology_identity=0.8,
+        holdout_chromosomes=("chr1",),
+        relaxed_split_tolerance=True,
+        min_holdout_groups=1,
     )
     prepare_splits(df, cfg)
 
@@ -594,10 +667,22 @@ def test_homology_manifest_records_grouping(tmp_path: Path) -> None:
 def test_homology_split_is_deterministic(tmp_path: Path) -> None:
     df = _grouped_frame(_homology_sequences())
     first = prepare_splits(
-        df, make_data_config(tmp_path / "a", homology_identity=0.8, relaxed_split_tolerance=True)
+        df,
+        make_data_config(
+            tmp_path / "a",
+            homology_identity=0.8,
+            relaxed_split_tolerance=True,
+            min_holdout_groups=1,
+        ),
     )
     second = prepare_splits(
-        df, make_data_config(tmp_path / "b", homology_identity=0.8, relaxed_split_tolerance=True)
+        df,
+        make_data_config(
+            tmp_path / "b",
+            homology_identity=0.8,
+            relaxed_split_tolerance=True,
+            min_holdout_groups=1,
+        ),
     )
 
     for name in ("train", "val", "test"):
@@ -605,7 +690,7 @@ def test_homology_split_is_deterministic(tmp_path: Path) -> None:
 
 
 def test_default_split_still_reports_guide_mode(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     prepare_splits(df, cfg)
 
@@ -624,7 +709,9 @@ def test_identical_guide_sequences_never_cross_splits(tmp_path: Path) -> None:
     df.loc[mask, "target_seq"] = [shared[:19] + base for base in "ACGT"[: int(mask.sum())]]
     df.loc[mask, "mismatches"] = 1
 
-    splits = prepare_splits(df, make_data_config(tmp_path, target_identity=None))
+    splits = prepare_splits(
+        df, make_data_config(tmp_path, target_identity=None, min_holdout_groups=1)
+    )
 
     location = {guide: name for name, split in splits.items() for guide in split["guide_id"]}
     assert location["G000"] == location["G001"]
@@ -757,7 +844,13 @@ def test_prepare_folds_requires_at_least_two_folds(tmp_path: Path) -> None:
 
 def test_prepare_folds_keeps_homologous_guides_together(tmp_path: Path) -> None:
     df = _grouped_frame(_homology_sequences())
-    cfg = make_data_config(tmp_path, homology_identity=0.8, folds=2, relaxed_split_tolerance=True)
+    cfg = make_data_config(
+        tmp_path,
+        homology_identity=0.8,
+        folds=2,
+        relaxed_split_tolerance=True,
+        min_holdout_groups=1,
+    )
 
     folds = prepare_folds(df, cfg)
 
@@ -786,6 +879,7 @@ def test_prepare_folds_respects_the_chromosome_holdout(tmp_path: Path) -> None:
         holdout_chromosomes=("chr3",),
         folds=2,
         target_identity=None,
+        min_holdout_groups=1,
     )
 
     folds = prepare_folds(df, cfg)
@@ -802,14 +896,14 @@ def test_prepare_folds_respects_the_chromosome_holdout(tmp_path: Path) -> None:
 
 
 def test_prepare_splits_output_has_no_leaks(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     splits = prepare_splits(df, make_data_config(tmp_path))
 
     assert detect_split_leaks(splits) == ()
 
 
 def test_leak_detector_finds_shared_guides(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     splits = prepare_splits(df, make_data_config(tmp_path))
     leaked = {name: split.copy() for name, split in splits.items()}
     leaked["train"] = pd.concat([leaked["train"], leaked["val"].iloc[[0]]], ignore_index=True)
@@ -818,7 +912,7 @@ def test_leak_detector_finds_shared_guides(tmp_path: Path) -> None:
 
 
 def test_leak_detector_finds_duplicated_pairs(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
     splits = prepare_splits(df, make_data_config(tmp_path))
     leaked = {name: split.copy() for name, split in splits.items()}
     leaked["train"] = pd.concat([leaked["train"], leaked["test"].iloc[[0]]], ignore_index=True)
@@ -827,7 +921,7 @@ def test_leak_detector_finds_duplicated_pairs(tmp_path: Path) -> None:
 
 
 def test_leak_detector_finds_chromosome_leaks(tmp_path: Path) -> None:
-    df = make_synthetic_df(n_guides=12, records_per_guide=5)  # todas chr1
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)  # todas chr1
     splits = prepare_splits(df, make_data_config(tmp_path))
 
     assert not any("cromosoma" in item for item in detect_split_leaks(splits))

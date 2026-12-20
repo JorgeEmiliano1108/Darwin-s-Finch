@@ -11,9 +11,11 @@ from darwin_ann.data import REQUIRED_COLUMNS, validate_circle_seq
 from darwin_ann.sources import (
     CircleSeqSupplementarySource,
     NegativePolicy,
+    Yan2020BenchmarkSource,
     build_labeled_dataset,
     generate_negatives,
     normalize_circle_seq_table,
+    normalize_yan2020_table,
 )
 from tests.support import make_synthetic_df
 
@@ -110,6 +112,94 @@ def test_on_target_rows_can_be_kept_explicitly() -> None:
     normalized = normalize_circle_seq_table(_table(), exclude_on_target=False)
 
     assert len(normalized) == 3
+
+
+def _nar_table() -> pd.DataFrame:
+    guide = GUIDE + "AGG"
+    positive = GUIDE[:19] + "A"
+    return pd.DataFrame(
+        [
+            {
+                "gRNA": guide,
+                "OTS": positive + "AGG",
+                "Chr": "chr1",
+                "Strand": "+",
+                "Start": 100,
+                "Mismatch": 1,
+                "Cell": "HEK293",
+                "Label": 1,
+            },
+            {
+                "gRNA": guide,
+                "OTS": positive + "AGG",
+                "Chr": "chr1",
+                "Strand": "+",
+                "Start": 100,
+                "Mismatch": 1,
+                "Cell": "K562",
+                "Label": 0,
+            },
+            {
+                "gRNA": guide,
+                "OTS": GUIDE + "AGG",
+                "Chr": "chr2",
+                "Strand": "-",
+                "Start": 200,
+                "Mismatch": 0,
+                "Cell": "HEK293",
+                "Label": 0,
+            },
+        ]
+    )
+
+
+def test_yan2020_normalization_trims_the_pam_and_satisfies_the_contract() -> None:
+    normalized = normalize_yan2020_table(_nar_table())
+
+    assert list(normalized.columns) == list(REQUIRED_COLUMNS)
+    assert len(normalized) == 2
+    assert normalized["record_id"].is_unique
+    assert set(normalized["source_assay"]) == {"Yan2020-benchmark"}
+    assert normalized["guide_seq"].str.len().eq(20).all()
+    assert normalized["target_seq"].str.len().eq(20).all()
+    assert validate_circle_seq(normalized).equals(normalized)
+
+
+def _yan2020_positive_row(normalized: pd.DataFrame) -> pd.Series:
+    return normalized[normalized["label"] == 1].iloc[0]
+
+
+def test_yan2020_collapses_duplicate_pairs_keeping_any_positive_and_all_cells() -> None:
+    normalized = normalize_yan2020_table(_nar_table())
+
+    row = _yan2020_positive_row(normalized)
+    assert row["label"] == 1  # un positivo en cualquier célula prevalece
+    assert row["guide_id"] == f"{GUIDE}:HEK293+K562"
+
+
+def test_yan2020_record_ids_are_stable_across_input_order() -> None:
+    first = normalize_yan2020_table(_nar_table())
+    second = normalize_yan2020_table(_nar_table().sample(frac=1.0, random_state=3))
+
+    assert first["record_id"].tolist() == second["record_id"].tolist()
+    assert first["target_seq"].tolist() == second["target_seq"].tolist()
+
+
+def test_yan2020_rejects_sequences_that_are_not_guide_plus_pam() -> None:
+    table = _nar_table()
+    table.loc[0, "gRNA"] = "ACGT"
+
+    with pytest.raises(ValueError, match="debe medir"):
+        normalize_yan2020_table(table)
+
+
+def test_yan2020_source_reads_a_csv(tmp_path: Path) -> None:
+    path = tmp_path / "table.csv"
+    _nar_table().to_csv(path, index=False)
+
+    normalized = Yan2020BenchmarkSource().read(path)
+
+    assert len(normalized) == 2
 
 
 def test_source_adapter_reads_an_excel_file(tmp_path: Path) -> None:

@@ -68,7 +68,7 @@ class DataConfig:
     num_workers: int = 0
     split_tolerance: float = 0.03
     relaxed_split_tolerance: bool = False
-    min_holdout_groups: int = 1
+    min_holdout_groups: int = 2
     target_identity: float | None = 0.9
     homology_identity: float | None = None
     holdout_chromosomes: tuple[str, ...] = ()

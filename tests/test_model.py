@@ -99,7 +99,7 @@ def test_predict_logits_returns_cpu_logits_without_changing_mode() -> None:
 
 
 def test_evaluate_returns_metrics(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path, n_guides=12)
+    loaders = make_loaders(tmp_path, n_guides=20)
     model = build_c0(ModelConfig(use_mock=True, num_labels=2))
 
     result = evaluate(model, loaders["val"])
