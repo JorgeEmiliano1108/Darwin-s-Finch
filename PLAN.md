@@ -5,9 +5,9 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-20**: `438 passed, 1 deselected`,
-> cobertura 89.35 %, `ruff check` y `ruff format --check` limpios, lane `slow`
-> de DNABERT-2 re-ejecutada (1 test, 38.45 s) y auditoría de dependencias con
+> Línea base verificada el **2026-12-20**: `443 passed, 1 deselected`,
+> cobertura 89.40 %, `ruff check` y `ruff format --check` limpios, lane `slow`
+> de DNABERT-2 re-ejecutada (1 test, 37.77 s) y auditoría de dependencias con
 > 6 avisos permitidos por la allowlist fechada.
 
 ---

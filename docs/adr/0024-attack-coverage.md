@@ -44,6 +44,14 @@ A reader of the tracking table alone could not see either fact.
    are not part of the metrics pipeline yet. Until they are, C1.2/C1.3 stay
    `N/E`; this ADR does not claim them.
 
+   *Addendum (2026-12-20).* Ensemble evaluation (C1.3) is now wired:
+   `evaluate_ensemble_on_c0_attacks` combines member logits only when every
+   member evaluated identical cached examples, and
+   `build_ensemble_metrics_records` invalidates the whole ensemble if any
+   member fails provenance. C1.2 remains `N/E`: it needs a feature-extraction
+   seam in `model.py` (mock pooled features and the HF pooler) plus a
+   detector fitted on validation features, which is the next slice.
+
 ## Consequences
 
 - T-705 numbers must be read with coverage 4,080/6,710: Delta AUC 0.0386 and

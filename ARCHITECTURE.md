@@ -444,7 +444,9 @@ def compute_trivial_baseline(
 - `scripts/05_compute_metrics.py` lee el run manifest y el manifiesto de ataques
   de C0, valida pesos y generador, y escribe `results/metrics/{exp_id}.json`
   write-once. Un fallo de procedencia escribe `valid=false`, `Pendiente` y no
-  publica ASR ni Delta AUC.
+  publica ASR ni Delta AUC. Con `--run` repetidas y `--ensemble` combina los
+  miembros (C1.3) sobre los mismos artefactos adversariales; un miembro
+  inválido invalida el conjunto (ADR-0024).
 - `scripts/06_update_tracking.py` regenera solo el bloque delimitado por los
   marcadores `TRACKING` de inicio y fin (definidos en `tracking.py`); `--check`
   falla si está desactualizado.
@@ -826,6 +828,10 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 <!-- TRACKING:START -->
 | ID Experimento | Modelo (C0/C1) | Ataque (None/FGSM/PGD) | Epsilon | Iteraciones | Clean AUC | ASR | Delta AUC | Estado (Pendiente/En curso/Completado) |
 |---|---|---|---|---|---|---|---|---|
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE | Ensemble | None | 0 | 0 | 0.673 | 0.000 | 0.000 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.2-i1 | Ensemble | FGSM | 0.2 | 1 | 0.673 | 0.000 | -0.026 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.3-i1 | Ensemble | FGSM | 0.3 | 1 | 0.673 | 0.000 | -0.026 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.5-i1 | Ensemble | FGSM | 0.5 | 1 | 0.673 | 0.000 | -0.026 | Completado |
 | EXP-C1.0-REAL-TRACE | C1 | None | 0 | 0 | 0.781 | 0.000 | 0.000 | Completado |
 | EXP-C1.0-REAL-TRACE-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.781 | 0.000 | 0.043 | Completado |
 | EXP-C1.0-REAL-TRACE-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.781 | 0.000 | 0.043 | Completado |

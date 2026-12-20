@@ -171,9 +171,9 @@
 - El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
   FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
   rápida.
-- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s), de nuevo
-  el 2026-12-19 (1 test, 18.46 s) y el 2026-12-20 (dos veces: 37.54 s y
-  38.45 s). La ejecución vigente es la del 2026-12-20.
+- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s) y el
+  2026-12-19 (1 test, 18.46 s); el 2026-12-20 pasó tres veces (37.54 s,
+  38.45 s y 37.77 s). La ejecución vigente es la del 2026-12-20.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
@@ -315,6 +315,33 @@ vive en `TASK.md`; aquí no se repite.
 - **Artefactos:** las métricas previas se conservaron en
   `results/legacy/metrics-v1-20261220` (ignorado); el directorio vigente trae
   12 filas (3 modelos × limpia + 3 ε) y el tracking regenerado pasa `--check`.
+
+## Mantenimiento 2026-12-20 (T-706: ensemble C1.3 cableado)
+
+- **`adversarial_eval.evaluate_ensemble_on_c0_attacks`** combina logits de
+  ≥2 miembros con `ensemble.combine_ensemble` solo si todos evaluaron
+  exactamente los mismos ejemplos (etiquetas, `cache_key`, identidad de
+  registro/guía e `input_ids`); en caso contrario falla cerrado. Devuelve
+  `EnsembleAttackEvaluation` (subclase de `AttackEvaluation`) con acuerdo y
+  desviación media de probabilidades por pasada limpia/adversarial.
+- **`metrics_report.build_ensemble_metrics_records`** reutiliza la
+  verificación por miembro (`_Member`, `_read_member`,
+  `_records_from_evaluations`) sin duplicar lógica: un miembro con problemas
+  de procedencia invalida el ensemble completo con registros `valid=false`.
+  `scripts/05` acepta `--run` repetidas con `--ensemble` y conserva el modo
+  de un solo run. Suite: **443 rápidas + 1 slow**, cobertura **89.40 %**,
+  `ruff` limpio, tracking con `--check` en exit 0.
+- **Ensemble real C0+C1.0+C1.1** (miembros declarados, sin selección posterior):
+  AUC limpia **0.6726**, FGSM ΔAUC **−0.0256**, AUPRC **0.01181**,
+  `sanity_passed=true`, acuerdo **1.0 trivial** — los tres miembros predicen
+  la clase negativa en los 6,710 ejemplos, así que no hay desacuerdo que
+  medir. El Δ negativo lo arrastra el miembro C1.1, cuyo colapso ya estaba
+  registrado; el ensemble no rescata a C1.1 ni lo oculta.
+- **Pendiente en T-706:** C1.2 (TTA/OOD). Cablearlo exige primero un seam de
+  extracción de features en `model.py` con dos adaptadores (pooled del mock y
+  pooler de HF) y ajustar `MahalanobisDetector` sobre features de validación
+  (nunca de test); es la siguiente rebanada. `adaptation.py` sigue siendo un
+  módulo puro probado, sin consumidor en el pipeline. H1–H3 continúan `N/E`.
 
 ## Verificación
 
