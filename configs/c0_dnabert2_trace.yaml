@@ -1,0 +1,5 @@
+defaults:
+  - c0_dnabert2
+
+# T-705 tracer bullet: one C0 run on the real primary split, then FGSM.
+exp_id: EXP-REAL-TRACE

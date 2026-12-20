@@ -7,7 +7,7 @@
 > Leyenda: `[x]` cerrada · `[ ]` pendiente · `[~]` en curso · `[!]` bloqueada.
 > Tipo: **AFK** (sin intervención humana) · **HITL** (requiere decisión, acceso o firma).
 
-**Resumen:** 48 tareas · 39 cerradas · 6 pendientes · 3 en curso (T-101, T-602, T-702a) · 5 bloqueadas (T-701, T-702b, T-703, T-704, T-706); T-705 desbloqueada por T-104 y T-112.
+**Resumen:** 48 tareas · 40 cerradas · 5 pendientes · 3 en curso (T-602, T-702a, T-705) · de las pendientes, 5 bloqueadas por resultados o entrega (T-701, T-702b, T-703, T-704, T-706).
 
 ---
 
@@ -64,11 +64,11 @@ Cerradas también por evidencia, no por fase:
 
 ## 3. E1 · Datos reales y evaluación anti-leakage
 
-- [~] **T-101 · Congelar el extracto real de CIRCLE-Seq** `HITL`
+- [x] **T-101 · Congelar el extracto real de CIRCLE-Seq** `HITL`
   - Depende de: acceso institucional a los datos.
   - Aceptación: extracto con versión, fecha, tamaño, licencia y SHA-256 registrados en un manifiesto; ninguna secuencia se sube al repo; la tesis cita la misma versión.
   - Archivos: `data/raw/circle_seq/` (ignorado), `docs/DATASET.md`.
-  - Evidencia: Tsai et al. (2017) normalizada y validada (5549 sitios, 19 `guide_id`, 11 secuencias únicas, SHA-256 `52f7064a…8948`); fuente sin licencia explícita, conservada como validación cruzada. Fuente primaria NAR 2020 (Yan et al.) descargada completa: 37 715 424 bytes, SHA-256 `a25e959b…f1e`, CC BY 4.0, tabla con SHA-256 `c16498a6…5b6a`. Versión `yan2020-benchmark-2020-11-02` en `docs/DATASET.md` y `configs/c0_dnabert2.yaml`. Pendiente: que la tesis v4.2 cite la misma versión (T-702a).
+  - Evidencia: Tsai et al. (2017) normalizada y validada (5549 sitios, 19 `guide_id`, 11 secuencias únicas, SHA-256 `52f7064a…8948`); fuente sin licencia explícita, conservada como validación cruzada. Fuente primaria NAR 2020 (Yan et al.) descargada completa: 37 715 424 bytes, SHA-256 `a25e959b…f1e`, CC BY 4.0, tabla con SHA-256 `c16498a6…5b6a`. Versión `yan2020-benchmark-2020-11-02` en `docs/DATASET.md`, `configs/c0_dnabert2.yaml` y en la tesis v4.2 (párrafo de datos y referencia Yan et al., 2020). Ninguna secuencia se versiona.
 
 - [x] **T-102 · Split anti-leakage por homología y cromosoma** `AFK`
   - Depende de: T-101 (o un mock extendido con cromosomas).
@@ -237,7 +237,7 @@ Cerradas también por evidencia, no por fase:
 - [~] **T-702a · Protocolo y formato de la tesis v4.2** `AFK` · depende: nada
   - Aceptación: `Tesis_Darwin-Finch_v4.2_protocolo.docx` con changelog interno (70/15/15 → 80/10/10 agrupado; `Tabla C.1` → `Tabla M.1`; C1 como familia C1.0–C1.3; K=5 secundario), Tabla M.1, matriz maestra de 7 columnas, tabla de 12 vistas arc42, tipografía ITI, 6 palabras clave, APA 7, figuras `N/E`, Anexo F c)/d)/k) en blanco; índices recalculados. Todo hueco de resultado queda en `N/E` o `[PENDIENTE: ...]` justificado.
   - Archivos: tesis v4.2 (binario, fuera de git).
-  - Evidencia: `Tesis_Darwin-Finch_v4.2_protocolo.docx` generado (58 páginas) con changelog, Tabla M.1 de 7 columnas, 12 vistas arc42, C1.0–C1.3, 6 palabras clave, marcadores `[PENDIENTE: …]`, Anexo F c)/d)/k) en blanco e índices recalculados. Pendiente: verificación tipográfica exacta del manual ITI y revisión APA 7 entrada por entrada; no se declara cerrada sin esa evidencia.
+  - Evidencia: `Tesis_Darwin-Finch_v4.2_protocolo.docx` con changelog, Tabla M.1 de 7 columnas, 12 vistas arc42, C1.0–C1.3, 6 palabras clave, Anexo F c)/d)/k) en blanco e índices recalculados. Actualización 2026-12-19: cuerpo a Arial 12 pt e interlineado 1.5 según la guía oficial de titulación del ITI III; referencia GradDiv corregida (Lee, Kim y Lee, 2023, 45(2), 2645–2651, DOI) y reubicada; cita en texto corregida; referencia Yan et al. (2020) añadida; párrafo de datos actualizado a `yan2020-benchmark-2020-11-02`. Pendiente: cursivas APA en títulos de revista/libro (no aplicadas de forma sistemática), la guía ITI pide Chicago y no APA (decisión del usuario), y K=5 debe pasar a K=4 o `N/E` por la infactibilidad registrada.
 - [ ] **T-702b · Poblar la tesis v4.2 con resultados** `AFK` · depende: T-701, T-702a
   - Aceptación: cada tabla y figura de resultados poblada con valores medidos o `N/E` justificado; ninguna cifra cambia sin un manifiesto del run que la respalde.
 - [ ] **T-703 · Release v0.2.0** `AFK` · depende: T-701, T-702b
