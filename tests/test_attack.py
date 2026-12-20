@@ -37,6 +37,8 @@ def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str,
             "input_ids": encodings["input_ids"],
             "attention_mask": encodings["attention_mask"],
             "labels": torch.tensor([0, 1], dtype=torch.long),
+            "record_id": ["R0", "R1"],
+            "guide_seq": ["ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT"],
         }
     ]
 
@@ -449,3 +451,12 @@ def test_discrete_attack_rejects_multiple_iterations(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="discrete"):
         run_attack(loader, context, attack="discrete", epsilon=0.1, iterations=2, seed=1)
+
+
+def test_attack_requires_record_identity_from_the_loader(tmp_path: Path) -> None:
+    loader = _loader(CharTokenizer())
+    del loader[0]["record_id"]
+    context = _context(tmp_path)
+
+    with pytest.raises(ValueError, match="record_id"):
+        run_attack(loader, context, attack="fgsm", epsilon=0.1, iterations=1, seed=1)

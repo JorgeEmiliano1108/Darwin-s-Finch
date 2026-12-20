@@ -19,13 +19,13 @@ from typing import Any
 import torch
 
 from darwin_ann.artifacts import sha256_file
-from darwin_ann.attack import ALLOWED_ATTACKS
+from darwin_ann.attack import ALLOWED_ATTACKS, ATTACK_RUN_SCHEMA_VERSION
 from darwin_ann.config import DataConfig
 from darwin_ann.plasticity import load_masks
 from darwin_ann.runs import sha256_path
 
 RUN_SCHEMA_VERSION = 1
-ATTACK_SCHEMA_VERSION = 1
+ATTACK_SCHEMA_VERSION = ATTACK_RUN_SCHEMA_VERSION
 C1_SCHEMA_VERSION = 1
 
 PRUNING_MASKS_NAME = "pruning_masks.pt"

@@ -14,7 +14,11 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from darwin_ann.attack import AdversarialExamples, load_cached_examples
+from darwin_ann.attack import (
+    ATTACK_RUN_SCHEMA_VERSION,
+    AdversarialExamples,
+    load_cached_examples,
+)
 from darwin_ann.model import predict_logits
 
 
@@ -32,6 +36,8 @@ class AttackEvaluation:
     adv_logits: torch.Tensor
     clean_preds: torch.Tensor
     adv_preds: torch.Tensor
+    record_ids: tuple[str, ...]
+    guide_seqs: tuple[str, ...]
 
     def __post_init__(self) -> None:
         n_examples = int(self.labels.numel())
@@ -40,10 +46,19 @@ class AttackEvaluation:
                 raise ValueError(f"{name} debe tener forma ({n_examples},)")
         if self.clean_logits.shape[0] != n_examples or self.adv_logits.shape[0] != n_examples:
             raise ValueError("Los logits deben tener una fila por ejemplo")
+        for name in ("record_ids", "guide_seqs"):
+            if len(getattr(self, name)) != n_examples:
+                raise ValueError(f"{name} debe tener {n_examples} elementos")
 
     @property
     def n_examples(self) -> int:
         return int(self.labels.numel())
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        """Independent resampling unit: the unique guide sequence."""
+
+        return self.guide_seqs
 
 
 def evaluate_on_c0_attacks(
@@ -59,7 +74,7 @@ def evaluate_on_c0_attacks(
     if not path.exists():
         raise FileNotFoundError(f"No existe el manifiesto de ataques: {path}")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != 1:
+    if manifest.get("schema_version") != ATTACK_RUN_SCHEMA_VERSION:
         raise ValueError("La versión del esquema de ataques no coincide")
     if not isinstance(manifest.get("runs"), list) or not manifest["runs"]:
         raise ValueError(f"El manifiesto {path} no contiene ataques")
@@ -111,4 +126,6 @@ def _evaluate_examples(
         adv_logits=adv_logits,
         clean_preds=clean_logits.argmax(dim=-1),
         adv_preds=adv_logits.argmax(dim=-1),
+        record_ids=examples.record_ids,
+        guide_seqs=examples.guide_seqs,
     )

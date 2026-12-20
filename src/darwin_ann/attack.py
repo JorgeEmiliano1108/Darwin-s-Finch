@@ -31,7 +31,10 @@ from darwin_ann.artifacts import sha256_file, sha256_json, write_once, write_onc
 from darwin_ann.device import resolve_device
 from darwin_ann.tokenization import TokenSpace
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
+# The attack-run manifest only references cache keys; its structure is
+# independent of the cache payload version.
+ATTACK_RUN_SCHEMA_VERSION = 1
 ALLOWED_ATTACKS = frozenset({"fgsm", "pgd", "discrete"})
 
 
@@ -174,6 +177,8 @@ class AdversarialExamples:
     adv_input_ids: torch.Tensor
     attention_mask: torch.Tensor
     labels: torch.Tensor
+    record_ids: tuple[str, ...]
+    guide_seqs: tuple[str, ...]
     attack: str
     epsilon: float
     iterations: int
@@ -192,6 +197,12 @@ class AdversarialExamples:
         ):
             if tuple(tensor.shape) != shape:
                 raise ValueError(f"{name} tiene forma {tuple(tensor.shape)}, esperada {shape}")
+        for name in ("record_ids", "guide_seqs"):
+            values = getattr(self, name)
+            if len(values) != n_examples:
+                raise ValueError(f"{name} debe tener {n_examples} elementos, tiene {len(values)}")
+            if any(not isinstance(value, str) or not value for value in values):
+                raise ValueError(f"{name} no admite valores vacíos")
         if self.attack not in ALLOWED_ATTACKS:
             raise ValueError(f"attack debe ser uno de {sorted(ALLOWED_ATTACKS)}")
 
@@ -230,11 +241,20 @@ def load_cached_examples(
             f"{metadata.get('split_hash')!r} != {expected_split_hash!r}"
         )
 
+    for key in ("record_id", "guide_seq"):
+        if key not in payload:
+            raise ValueError(
+                f"El artefacto {cache_key} no transporta {key}; regenera la caché "
+                "con la versión actual del esquema"
+            )
+
     return AdversarialExamples(
         clean_input_ids=payload["clean_input_ids"],
         adv_input_ids=payload["adv_input_ids"],
         attention_mask=payload["attention_mask"],
         labels=payload["labels"],
+        record_ids=tuple(str(value) for value in payload["record_id"]),
+        guide_seqs=tuple(str(value) for value in payload["guide_seq"]),
         attack=str(metadata["attack"]),
         epsilon=float(metadata["epsilon"]),
         iterations=int(metadata["iterations"]),
@@ -259,7 +279,7 @@ def write_attack_run_manifest(
 
     directory = Path(results_dir) / "attack_runs"
     payload = {
-        "schema_version": CACHE_SCHEMA_VERSION,
+        "schema_version": ATTACK_RUN_SCHEMA_VERSION,
         "exp_id": exp_id,
         "source_exp_id": source_exp_id,
         "model_hash": model_hash,
@@ -661,6 +681,7 @@ def _compute(
         "adv_logits": [],
         "labels": [],
     }
+    identities: dict[str, list[str]] = {"record_id": [], "guide_seq": []}
 
     try:
         with torch.enable_grad():
@@ -670,6 +691,17 @@ def _compute(
                 labels = batch["labels"].to(device)
                 if input_ids.dim() != 2:
                     raise ValueError("input_ids debe tener forma (batch, length)")
+                record_ids = batch.get("record_id")
+                guide_seqs = batch.get("guide_seq")
+                if record_ids is None or guide_seqs is None:
+                    raise ValueError(
+                        "El loader debe aportar record_id y guide_seq para agrupar "
+                        "la incertidumbre por guía"
+                    )
+                if len(record_ids) != input_ids.shape[0] or len(guide_seqs) != input_ids.shape[0]:
+                    raise ValueError("record_id y guide_seq deben tener una entrada por ejemplo")
+                identities["record_id"].extend(str(value) for value in record_ids)
+                identities["guide_seq"].extend(str(value) for value in guide_seqs)
 
                 if attack in {"fgsm", "discrete"}:
                     clean_logits, scores, eligible = _gradient_scores(
@@ -735,6 +767,8 @@ def _compute(
     }
     for name, tensors in parts.items():
         payload[name] = torch.cat(tensors, dim=0)
+    for name, values in identities.items():
+        payload[name] = values
     return payload
 
 

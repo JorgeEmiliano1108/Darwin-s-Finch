@@ -213,6 +213,7 @@ def _evaluate_records(
             evaluation.adv_logits,
             labels,
             seed=int(manifest["seed"]),
+            groups=evaluation.groups,
         )
         row_valid = metrics.n_clean_correct > 0
         records.append(

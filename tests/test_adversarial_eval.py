@@ -34,6 +34,8 @@ def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str,
             "input_ids": encodings["input_ids"],
             "attention_mask": encodings["attention_mask"],
             "labels": torch.tensor([0, 1], dtype=torch.long),
+            "record_id": ["R0", "R1"],
+            "guide_seq": ["ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT"],
         }
     ]
 
@@ -89,6 +91,7 @@ def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
     assert evaluation.attack == "fgsm"
     assert evaluation.cache_key == attack.cache_key
     assert evaluation.n_examples == 2
+    assert evaluation.groups == ("ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT")
     assert torch.equal(evaluation.labels, attack.labels)
 
     examples = load_cached_examples(
@@ -101,6 +104,31 @@ def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
     assert torch.allclose(evaluation.adv_logits, expected, atol=1e-6)
     assert sha256_file(artifact) == artifact_hash
     assert not (results_dir / "attack_runs" / "EXP-C1.json").exists()
+
+
+def test_cached_examples_carry_record_and_guide_identity(tmp_path: Path) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path)
+
+    examples = load_cached_examples(results_dir, attack.cache_key)
+
+    assert examples.record_ids == ("R0", "R1")
+    assert examples.guide_seqs == ("ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT")
+    assert examples.n_examples == 2
+
+
+def test_cache_without_record_identity_is_rejected(tmp_path: Path) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path)
+    artifact = results_dir / f"{attack.cache_key}.pt"
+    manifest = results_dir / f"{attack.cache_key}.json"
+    payload = torch.load(artifact, map_location="cpu", weights_only=True)
+    del payload["record_id"]
+    torch.save(payload, artifact)
+    metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    metadata["artifact_sha256"] = sha256_file(artifact)
+    manifest.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="record_id"):
+        load_cached_examples(results_dir, attack.cache_key)
 
 
 def test_c1_evaluation_rejects_an_artifact_from_another_model(tmp_path: Path) -> None:

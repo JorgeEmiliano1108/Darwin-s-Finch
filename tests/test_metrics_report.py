@@ -36,6 +36,8 @@ def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str,
             "input_ids": encodings["input_ids"],
             "attention_mask": encodings["attention_mask"],
             "labels": torch.tensor([0, 1], dtype=torch.long),
+            "record_id": ["R0", "R1"],
+            "guide_seq": ["ACGTACGTACGTACGTACGT", "TTTTACGTACGTACGTACGT"],
         }
     ]
 
@@ -153,6 +155,8 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert records[1]["asr"] is not None
     assert records[1]["delta_auc"] == pytest.approx(records[1]["clean_auc"] - records[1]["adv_auc"])
     assert records[1]["uncertainty"]["method"] == "percentile_bootstrap"
+    assert records[1]["uncertainty"]["unit"] == "group"
+    assert records[1]["uncertainty"]["n_groups"] == 2
     assert len(records[1]["uncertainty"]["asr"]) == 2
     assert len(records[1]["uncertainty"]["delta_auc"]) == 2
     assert records[0]["uncertainty"] is None

@@ -50,6 +50,8 @@ def _batch(tokenizer, *, max_length: int = 32) -> dict[str, torch.Tensor]:
         "input_ids": encoded["input_ids"],
         "attention_mask": encoded["attention_mask"],
         "labels": LABELS,
+        "record_id": [f"SLOW-{index:02d}" for index in range(len(SEQUENCES))],
+        "guide_seq": [sequence[:20] for sequence in SEQUENCES],
     }
 
 
