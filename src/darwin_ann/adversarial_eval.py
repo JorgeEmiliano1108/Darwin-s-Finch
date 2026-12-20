@@ -38,9 +38,18 @@ class AttackEvaluation:
     adv_preds: torch.Tensor
     record_ids: tuple[str, ...]
     guide_seqs: tuple[str, ...]
+    clean_input_ids: torch.Tensor
+    adv_input_ids: torch.Tensor
+    attention_mask: torch.Tensor
 
     def __post_init__(self) -> None:
         n_examples = int(self.labels.numel())
+        if self.clean_input_ids.shape != self.adv_input_ids.shape:
+            raise ValueError("clean_input_ids y adv_input_ids deben compartir forma")
+        if self.attention_mask.shape != self.clean_input_ids.shape:
+            raise ValueError("attention_mask debe compartir la forma de los input_ids")
+        if self.clean_input_ids.dim() != 2 or self.clean_input_ids.size(0) != n_examples:
+            raise ValueError(f"clean_input_ids debe tener una fila por ejemplo ({n_examples})")
         for name in ("clean_preds", "adv_preds"):
             if tuple(getattr(self, name).shape) != (n_examples,):
                 raise ValueError(f"{name} debe tener forma ({n_examples},)")
@@ -128,4 +137,7 @@ def _evaluate_examples(
         adv_preds=adv_logits.argmax(dim=-1),
         record_ids=examples.record_ids,
         guide_seqs=examples.guide_seqs,
+        clean_input_ids=examples.clean_input_ids,
+        adv_input_ids=examples.adv_input_ids,
+        attention_mask=examples.attention_mask,
     )

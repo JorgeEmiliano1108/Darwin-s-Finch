@@ -167,6 +167,39 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert records[0]["sanity_passed"] is (records[0]["sanity_margin"] >= 0)
 
 
+def test_metrics_records_report_positive_breakdown_and_auprc(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    for record in records:
+        assert record["n_positive"] == 1
+        assert (
+            record["n_clean_correct_positive"] + record["n_clean_correct_negative"]
+            == record["n_clean_correct"]
+        )
+        assert record["clean_auprc"] is not None
+        assert 0.0 <= record["clean_auprc"] <= 1.0
+        assert record["adv_auprc"] is not None
+        assert 0.0 <= record["adv_auprc"] <= 1.0
+    assert records[0]["adv_auprc"] == records[0]["clean_auprc"]
+
+
+def test_metrics_records_report_attack_coverage(tmp_path: Path) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+
+    records = build_metrics_records(manifest_path, attack_path)
+
+    assert records[0]["attack_coverage"] is None
+    coverage = records[1]["attack_coverage"]
+    assert coverage["n_examples"] == 2
+    assert 1 <= coverage["n_changed_examples"] <= coverage["n_examples"]
+    assert coverage["n_changed_tokens"] >= coverage["n_changed_examples"]
+    assert coverage["fraction_changed_examples"] == pytest.approx(
+        coverage["n_changed_examples"] / coverage["n_examples"]
+    )
+
+
 def test_two_attack_manifests_share_the_clean_metrics_row(tmp_path: Path) -> None:
     manifest_path, first_attack_path, _, model, model_hash = _c0_fixture(tmp_path)
     tokenizer = CharTokenizer()

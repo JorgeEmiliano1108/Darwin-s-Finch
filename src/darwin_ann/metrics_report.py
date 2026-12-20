@@ -15,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import torch
 from torch import nn
 
 from darwin_ann.adversarial_eval import evaluate_on_c0_attacks
@@ -23,6 +24,7 @@ from darwin_ann.config import ModelConfig
 from darwin_ann.metrics import (
     bootstrap_attack_intervals,
     compute_attack_metrics,
+    compute_auprc,
     compute_clean_auc,
     compute_trivial_baseline,
     evaluate_quality_gate,
@@ -152,6 +154,34 @@ def metric_id(model_exp_id: str, attack: str, epsilon: float, iterations: int) -
     return f"{model_exp_id}-{attack.upper()}-e{epsilon:g}-i{iterations}"
 
 
+def _auprc_or_none(logits: torch.Tensor, labels: torch.Tensor) -> float | None:
+    """Return AUPRC, or ``None`` when a single class makes it undefined."""
+
+    if labels.unique().numel() < 2:
+        return None
+    return compute_auprc(logits, labels)
+
+
+def _attack_coverage(evaluation: Any) -> dict[str, float | int]:
+    """Measure how much of the split the attack actually touched.
+
+    Under the single-base token space (ADR-0010/0024) many examples admit no
+    substitution, so an epsilon that changes nothing must not be read as
+    robustness: the coverage makes the untouched fraction explicit.
+    """
+
+    changed = evaluation.adv_input_ids != evaluation.clean_input_ids
+    changed &= evaluation.attention_mask.bool()
+    changed_examples = int(changed.any(dim=1).sum().item())
+    n_examples = int(evaluation.labels.numel())
+    return {
+        "n_examples": n_examples,
+        "n_changed_examples": changed_examples,
+        "n_changed_tokens": int(changed.sum().item()),
+        "fraction_changed_examples": changed_examples / n_examples if n_examples else 0.0,
+    }
+
+
 def _evaluate_records(
     model: nn.Module,
     manifest: dict[str, Any],
@@ -171,6 +201,11 @@ def _evaluate_records(
     labels = evaluations[0].labels
     clean_logits = evaluations[0].clean_logits
     clean_auc = compute_clean_auc(clean_logits, labels)
+    clean_auprc = _auprc_or_none(clean_logits, labels)
+    clean_correct_mask = clean_logits.argmax(dim=-1) == labels
+    n_positive = int((labels == 1).sum().item())
+    n_clean_correct_positive = int((clean_correct_mask & (labels == 1)).sum().item())
+    n_clean_correct_negative = int((clean_correct_mask & (labels == 0)).sum().item())
     baseline = compute_trivial_baseline(labels, seed=int(manifest["seed"]))
     n_clean_correct = int((clean_logits.argmax(dim=-1) == labels).sum().item())
     quality = evaluate_quality_gate(
@@ -190,10 +225,16 @@ def _evaluate_records(
         "iterations": 0,
         "clean_auc": clean_auc,
         "adv_auc": clean_auc,
+        "clean_auprc": clean_auprc,
+        "adv_auprc": clean_auprc,
         "asr": 0.0,
         "delta_auc": 0.0,
         "n_clean_correct": n_clean_correct,
+        "n_positive": n_positive,
+        "n_clean_correct_positive": n_clean_correct_positive,
+        "n_clean_correct_negative": n_clean_correct_negative,
         "n_total": int(labels.numel()),
+        "attack_coverage": None,
         "baseline": baseline,
         "sanity_margin": quality.margin,
         "sanity_threshold": quality.threshold,
@@ -232,10 +273,16 @@ def _evaluate_records(
                 "iterations": evaluation.iterations,
                 "clean_auc": metrics.clean_auc,
                 "adv_auc": metrics.adv_auc,
+                "clean_auprc": clean_auprc,
+                "adv_auprc": _auprc_or_none(evaluation.adv_logits, labels),
                 "asr": metrics.asr if row_valid else None,
                 "delta_auc": metrics.delta_auc if row_valid else None,
                 "n_clean_correct": metrics.n_clean_correct,
+                "n_positive": n_positive,
+                "n_clean_correct_positive": n_clean_correct_positive,
+                "n_clean_correct_negative": n_clean_correct_negative,
                 "n_total": metrics.n_total,
+                "attack_coverage": _attack_coverage(evaluation),
                 "baseline": baseline,
                 "sanity_margin": quality.margin,
                 "sanity_threshold": quality.threshold,
@@ -259,10 +306,16 @@ def _invalid_records(
         **common,
         "clean_auc": None,
         "adv_auc": None,
+        "clean_auprc": None,
+        "adv_auprc": None,
         "asr": None,
         "delta_auc": None,
         "n_clean_correct": None,
+        "n_positive": None,
+        "n_clean_correct_positive": None,
+        "n_clean_correct_negative": None,
         "n_total": None,
+        "attack_coverage": None,
         "baseline": None,
         "sanity_margin": None,
         "sanity_threshold": None,
