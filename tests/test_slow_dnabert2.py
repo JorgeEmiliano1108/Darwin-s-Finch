@@ -21,7 +21,7 @@ from darwin_ann.c1 import build_c1_experiment, load_c1
 from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.device import resolve_device
 from darwin_ann.metrics import compute_attack_metrics
-from darwin_ann.model import build_c0, load_c0
+from darwin_ann.model import build_c0, extract_features, load_c0
 from darwin_ann.plasticity import MaskedLinear
 from darwin_ann.runs import sha256_path
 from darwin_ann.tokenization import build_tokenizer, token_space_for
@@ -84,6 +84,11 @@ def test_real_dnabert2_train_attack_c1_and_metrics(tmp_path) -> None:
     )
     save_checkpoint(model, weights_dir, train_cfg)
     loaded = load_c0(model_cfg, weights_dir)
+
+    features = extract_features(loaded, batch["input_ids"], batch["attention_mask"])
+    assert features.shape[0] == len(SEQUENCES)
+    assert features.shape[1] > 0
+    assert torch.isfinite(features).all()
 
     token_space = token_space_for(
         tokenizer,

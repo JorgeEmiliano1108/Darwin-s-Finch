@@ -16,6 +16,7 @@ from darwin_ann.model import (
     _prefer_portable_attention,
     build_c0,
     evaluate,
+    extract_features,
     finetune_c0,
     predict_logits,
 )
@@ -96,6 +97,45 @@ def test_predict_logits_returns_cpu_logits_without_changing_mode() -> None:
     assert logits.shape == (3, 2)
     assert logits.device.type == "cpu"
     assert model.training is True
+
+
+def test_extract_features_returns_pooled_cpu_features_without_changing_mode() -> None:
+    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+    model.train()
+    input_ids = torch.randint(1, 5, (3, 16))
+    attention_mask = torch.ones_like(input_ids)
+
+    features = extract_features(model, input_ids, attention_mask)
+    again = extract_features(model, input_ids, attention_mask)
+
+    assert features.shape == (3, 16)
+    assert features.device.type == "cpu"
+    assert torch.equal(features, again)
+    assert model.training is True
+    with pytest.raises(ValueError, match="forma"):
+        extract_features(model, torch.zeros(3, dtype=torch.long), attention_mask)
+
+
+def test_extract_features_supports_tuple_base_outputs() -> None:
+    class _FakeBase(nn.Module):
+        def forward(self, input_ids, attention_mask=None):
+            hidden = torch.arange(2 * 5 * 4, dtype=torch.float32).reshape(2, 5, 4)
+            pooled = torch.full((2, 4), 7.0)
+            return (hidden, pooled)
+
+    class _FakeClassifier(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bert = _FakeBase()
+
+        def forward(self, input_ids, attention_mask=None, labels=None):
+            raise AssertionError("extract_features must use the base model seam")
+
+    model = _FakeClassifier()
+    features = extract_features(model, torch.zeros(2, 5, dtype=torch.long), torch.ones(2, 5))
+
+    assert features.shape == (2, 4)
+    assert torch.equal(features, torch.full((2, 4), 7.0))
 
 
 def test_evaluate_returns_metrics(tmp_path: Path) -> None:

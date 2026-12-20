@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +23,7 @@ __all__ = [
     "EvalResult",
     "build_c0",
     "evaluate",
+    "extract_features",
     "finetune_c0",
     "load_c0",
     "predict_logits",
@@ -59,12 +60,11 @@ class _MockDNABERT(nn.Module):
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(hidden_size, num_labels)
 
-    def forward(
+    def pooled_features(
         self,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-    ) -> SimpleNamespace:
+    ) -> torch.Tensor:
         hidden = self.embedding(input_ids)
         if attention_mask is not None:
             mask = attention_mask.unsqueeze(-1).to(hidden.dtype)
@@ -72,10 +72,17 @@ class _MockDNABERT(nn.Module):
         hidden = self.activation(self.encoder(hidden))
         hidden = self.dropout(hidden)
         if attention_mask is None:
-            pooled = hidden.mean(dim=1)
-        else:
-            denominator = attention_mask.sum(dim=1, keepdim=True).clamp(min=1)
-            pooled = (hidden * attention_mask.unsqueeze(-1)).sum(dim=1) / denominator
+            return hidden.mean(dim=1)
+        denominator = attention_mask.sum(dim=1, keepdim=True).clamp(min=1)
+        return (hidden * attention_mask.unsqueeze(-1)).sum(dim=1) / denominator
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
+    ) -> SimpleNamespace:
+        pooled = self.pooled_features(input_ids, attention_mask)
         logits = self.classifier(pooled)
         loss = F.cross_entropy(logits, labels) if labels is not None else None
         return SimpleNamespace(loss=loss, logits=logits)
@@ -183,6 +190,84 @@ def predict_logits(
 ) -> torch.Tensor:
     """Return logits for explicit token ids without changing the model state."""
 
+    def _logits(ids: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        return model(input_ids=ids, attention_mask=mask).logits
+
+    parts = [
+        _logits(ids, mask).detach().cpu()
+        for ids, mask in _eval_batches(model, input_ids, attention_mask, device, batch_size)
+    ]
+    return torch.cat(parts, dim=0)
+
+
+def extract_features(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    *,
+    device: str | torch.device = "auto",
+    batch_size: int = 64,
+) -> torch.Tensor:
+    """Return pooled features (N, D) for explicit token ids, without training.
+
+    The pooled representation is the input of the classifier: the mock model
+    exposes it as ``pooled_features`` and Hugging Face sequence classifiers
+    expose it through their base model's pooler (or a masked mean of the last
+    hidden state). Models with neither seam fail closed.
+    """
+
+    def _features(ids: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        pooled = getattr(model, "pooled_features", None)
+        if callable(pooled):
+            return pooled(ids, mask)
+        return _hf_pooled_features(model, ids, mask)
+
+    parts = [
+        _features(ids, mask).detach().cpu()
+        for ids, mask in _eval_batches(model, input_ids, attention_mask, device, batch_size)
+    ]
+    return torch.cat(parts, dim=0)
+
+
+def _hf_pooled_features(
+    model: nn.Module, input_ids: torch.Tensor, attention_mask: torch.Tensor
+) -> torch.Tensor:
+    base = next(
+        (
+            module
+            for name in ("bert", "roberta", "base_model")
+            if isinstance((module := getattr(model, name, None)), nn.Module)
+        ),
+        None,
+    )
+    if base is None:
+        raise ValueError("El modelo no expone un seam de features para adaptación TTA/OOD")
+    outputs = base(input_ids=input_ids, attention_mask=attention_mask)
+    pooler = getattr(outputs, "pooler_output", None)
+    if pooler is not None:
+        return pooler
+    if isinstance(outputs, (tuple, list)):
+        # Some remote modeling code returns plain tuples
+        # (last_hidden_state, pooled_output, ...) instead of ModelOutput.
+        if len(outputs) >= 2 and torch.is_tensor(outputs[1]) and outputs[1].dim() == 2:
+            return outputs[1]
+        hidden = outputs[0]
+    else:
+        hidden = outputs.last_hidden_state
+    mask = attention_mask.unsqueeze(-1).to(hidden.dtype)
+    denominator = attention_mask.sum(dim=1, keepdim=True).clamp(min=1)
+    return (hidden * mask).sum(dim=1) / denominator
+
+
+def _eval_batches(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    device: str | torch.device,
+    batch_size: int,
+) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    """Yield device batches under ``eval()``/``no_grad``, restoring mode after."""
+
     if input_ids.dim() != 2 or attention_mask.shape != input_ids.shape:
         raise ValueError("input_ids y attention_mask deben tener forma (N, L)")
     if batch_size <= 0:
@@ -192,22 +277,15 @@ def predict_logits(
     model.to(resolved)
     was_training = model.training
     model.eval()
-    parts: list[torch.Tensor] = []
     try:
         with torch.no_grad():
             for start in range(0, input_ids.size(0), batch_size):
                 stop = start + batch_size
-                outputs = model(
-                    input_ids=input_ids[start:stop].to(resolved),
-                    attention_mask=attention_mask[start:stop].to(resolved),
-                )
-                parts.append(outputs.logits.detach().cpu())
+                yield input_ids[start:stop].to(resolved), attention_mask[start:stop].to(resolved)
     finally:
         model.train(was_training)
-
-    if not parts:
+    if input_ids.size(0) == 0:
         raise ValueError("No hay ejemplos para predecir")
-    return torch.cat(parts, dim=0)
 
 
 def finetune_c0(
