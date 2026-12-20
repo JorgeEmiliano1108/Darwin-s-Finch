@@ -19,14 +19,18 @@ from typing import Any
 import torch
 from torch import nn
 
+from darwin_ann.adaptation import MahalanobisDetector, fit_mahalanobis
 from darwin_ann.adversarial_eval import (
+    AdaptedAttackEvaluation,
     AttackEvaluation,
     EnsembleAttackEvaluation,
+    evaluate_adapted_on_c0_attacks,
     evaluate_ensemble_on_c0_attacks,
     evaluate_on_c0_attacks,
 )
 from darwin_ann.c1 import load_c1
-from darwin_ann.config import ModelConfig
+from darwin_ann.config import DataConfig, ModelConfig
+from darwin_ann.data import build_dataloaders, load_splits
 from darwin_ann.metrics import (
     bootstrap_attack_intervals,
     compute_attack_metrics,
@@ -35,7 +39,7 @@ from darwin_ann.metrics import (
     compute_trivial_baseline,
     evaluate_quality_gate,
 )
-from darwin_ann.model import load_c0
+from darwin_ann.model import extract_features, load_c0
 from darwin_ann.provenance import (
     ProvenanceError,
     is_c1_checkpoint,
@@ -45,6 +49,7 @@ from darwin_ann.provenance import (
     verify_run_manifest,
 )
 from darwin_ann.runs import sha256_path, write_once_json
+from darwin_ann.tokenization import build_tokenizer
 
 METRICS_SCHEMA_VERSION = 1
 
@@ -96,6 +101,110 @@ def build_metrics_records(
     )
 
 
+def build_adapted_metrics_records(
+    run_manifest_path: str | Path,
+    attack_manifest_path: str | Path,
+    *,
+    results_dir: str | Path | None = None,
+    confidence_threshold: float | None = None,
+    quantile: float = 0.95,
+    reference_loader: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Return rows for one run evaluated with selective TTA/OOD (C1.2).
+
+    The Mahalanobis detector is fitted on reference features from the
+    validation split declared in the run manifest (or ``reference_loader``),
+    never on the test examples being evaluated.
+    """
+
+    attack_path = Path(attack_manifest_path)
+    attacks = read_json_object(attack_path, code="missing_attack_manifest")
+    verify_attack_manifest(attacks, attack_path)
+
+    member = _read_member(Path(run_manifest_path), attacks)
+    adapted_id = f"{member.manifest['exp_id']}-ADAPTED"
+    cache_dir = Path(results_dir) if results_dir is not None else attack_path.parent.parent
+    common = _member_common(member, attack_path, attacks)
+    common["adaptation"] = {
+        "ood_quantile": quantile,
+        "confidence_threshold": confidence_threshold,
+    }
+    pseudo_manifest = {"exp_id": adapted_id}
+
+    if member.problems:
+        return _invalid_records(
+            pseudo_manifest,
+            attacks,
+            common=common,
+            reason=",".join(member.problems),
+        )
+    try:
+        model = _load_member_model(member)
+    except ProvenanceError as exc:
+        return _invalid_records(
+            pseudo_manifest,
+            attacks,
+            common=common,
+            reason=exc.code,
+        )
+
+    device = _member_device(member)
+    detector = _fit_reference_detector(
+        model, member, reference_loader, quantile=quantile, device=device
+    )
+    evaluations = evaluate_adapted_on_c0_attacks(
+        model,
+        attack_path,
+        detector=detector,
+        confidence_threshold=confidence_threshold,
+        results_dir=cache_dir,
+        device=device,
+    )
+    return _records_from_evaluations(
+        evaluations,
+        exp_id=adapted_id,
+        seed=int(member.manifest["seed"]),
+        common=common,
+    )
+
+
+def _fit_reference_detector(
+    model: nn.Module,
+    member: _Member,
+    reference_loader: Any | None,
+    *,
+    quantile: float,
+    device: str,
+) -> MahalanobisDetector:
+    loader = reference_loader if reference_loader is not None else _reference_loader(member)
+    feature_parts: list[torch.Tensor] = []
+    label_parts: list[torch.Tensor] = []
+    for batch in loader:
+        feature_parts.append(
+            extract_features(model, batch["input_ids"], batch["attention_mask"], device=device)
+        )
+        label_parts.append(batch["labels"].detach().cpu())
+    if not feature_parts:
+        raise ValueError("El loader de referencia no contiene batches")
+    return fit_mahalanobis(
+        torch.cat(feature_parts, dim=0),
+        torch.cat(label_parts, dim=0),
+        quantile=quantile,
+    )
+
+
+def _reference_loader(member: _Member) -> Any:
+    config = member.manifest.get("config", {})
+    data_payload = config.get("data")
+    model_payload = config.get("model")
+    if not isinstance(data_payload, dict) or not isinstance(model_payload, dict):
+        raise ValueError("El run manifest no declara config.data/model para ajustar el detector")
+    data_cfg = DataConfig(**data_payload)
+    tokenizer = build_tokenizer(ModelConfig(**model_payload))
+    loaders = build_dataloaders(load_splits(data_cfg), tokenizer, data_cfg)
+    return loaders["val"]
+
+
 def build_ensemble_metrics_records(
     member_manifest_paths: list[str | Path],
     attack_manifest_path: str | Path,
@@ -133,6 +242,7 @@ def build_ensemble_metrics_records(
         "weights_sha256": None,
         "generator_model_hash": attacks.get("model_hash"),
         "source_exp_id": attacks.get("source_exp_id"),
+        "adaptation": None,
     }
     pseudo_manifest = {"exp_id": ensemble_id}
 
@@ -242,6 +352,7 @@ def _member_common(member: _Member, attack_path: Path, attacks: dict[str, Any]) 
         "weights_sha256": member.current_weights,
         "generator_model_hash": attacks.get("model_hash"),
         "source_exp_id": attacks.get("source_exp_id"),
+        "adaptation": None,
     }
 
 
@@ -340,6 +451,7 @@ def _records_from_evaluations(
     clean_record = {
         **common,
         **_ensemble_fields(None),
+        **_adaptation_fields(None),
         "exp_id": exp_id,
         "attack": "None",
         # A clean row belongs to the model run, not to one attack manifest.
@@ -386,6 +498,7 @@ def _records_from_evaluations(
             {
                 **common,
                 **_ensemble_fields(evaluation),
+                **_adaptation_fields(evaluation),
                 "exp_id": metric_id(
                     exp_id,
                     evaluation.attack,
@@ -419,6 +532,28 @@ def _records_from_evaluations(
     return records
 
 
+def _adaptation_fields(evaluation: AttackEvaluation | None) -> dict[str, float | None]:
+    """TTA/OOD diagnostics, or explicit ``None`` for non-adapted rows."""
+
+    if not isinstance(evaluation, AdaptedAttackEvaluation):
+        return {
+            "ood_fraction_clean": None,
+            "ood_fraction_adv": None,
+            "activated_fraction_clean": None,
+            "activated_fraction_adv": None,
+            "mean_temperature_clean": None,
+            "mean_temperature_adv": None,
+        }
+    return {
+        "ood_fraction_clean": evaluation.ood_fraction_clean,
+        "ood_fraction_adv": evaluation.ood_fraction_adv,
+        "activated_fraction_clean": evaluation.activated_fraction_clean,
+        "activated_fraction_adv": evaluation.activated_fraction_adv,
+        "mean_temperature_clean": evaluation.mean_temperature_clean,
+        "mean_temperature_adv": evaluation.mean_temperature_adv,
+    }
+
+
 def _ensemble_fields(evaluation: AttackEvaluation | None) -> dict[str, float | None]:
     """Ensemble diagnostics, or explicit ``None`` for single-model rows."""
 
@@ -447,6 +582,7 @@ def _invalid_records(
     base = {
         **common,
         **_ensemble_fields(None),
+        **_adaptation_fields(None),
         "clean_auc": None,
         "adv_auc": None,
         "clean_auprc": None,
@@ -559,6 +695,7 @@ def _load_model(
 
 
 __all__ = [
+    "build_adapted_metrics_records",
     "build_ensemble_metrics_records",
     "build_metrics_records",
     "metric_id",

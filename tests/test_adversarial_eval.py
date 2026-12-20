@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 import torch
 
-from darwin_ann.adversarial_eval import evaluate_ensemble_on_c0_attacks, evaluate_on_c0_attacks
+from darwin_ann.adaptation import fit_mahalanobis
+from darwin_ann.adversarial_eval import (
+    evaluate_adapted_on_c0_attacks,
+    evaluate_ensemble_on_c0_attacks,
+    evaluate_on_c0_attacks,
+)
 from darwin_ann.artifacts import sha256_file, write_once_json
 from darwin_ann.attack import (
     AttackContext,
@@ -104,6 +109,35 @@ def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
     assert torch.allclose(evaluation.adv_logits, expected, atol=1e-6)
     assert sha256_file(artifact) == artifact_hash
     assert not (results_dir / "attack_runs" / "EXP-C1.json").exists()
+
+
+def test_adapted_evaluation_applies_selective_tta(tmp_path: Path) -> None:
+    c0, _, manifest_path, attack = _c0_attacks(tmp_path)
+    generator = torch.Generator().manual_seed(0)
+    reference_features = torch.cat(
+        [
+            torch.randn(20, 16, generator=generator) * 0.1 - 2.0,
+            torch.randn(20, 16, generator=generator) * 0.1 + 2.0,
+        ]
+    )
+    reference_labels = torch.cat(
+        [torch.zeros(20, dtype=torch.long), torch.ones(20, dtype=torch.long)]
+    )
+    detector = fit_mahalanobis(reference_features, reference_labels)
+
+    evaluations = evaluate_adapted_on_c0_attacks(c0, manifest_path, detector=detector)
+
+    assert len(evaluations) == 1
+    evaluation = evaluations[0]
+    assert evaluation.cache_key == attack.cache_key
+    assert evaluation.labels.tolist() == [0, 1]
+    assert evaluation.clean_logits.shape == (2, 2)
+    assert 0.0 <= evaluation.ood_fraction_clean <= 1.0
+    assert 0.0 <= evaluation.ood_fraction_adv <= 1.0
+    assert evaluation.activated_fraction_clean == evaluation.ood_fraction_clean
+    assert evaluation.activated_fraction_adv == evaluation.ood_fraction_adv
+    assert evaluation.mean_temperature_clean > 0.0
+    assert evaluation.mean_temperature_adv > 0.0
 
 
 def test_ensemble_evaluation_combines_member_logits(tmp_path: Path) -> None:

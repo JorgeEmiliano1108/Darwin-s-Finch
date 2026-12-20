@@ -278,6 +278,23 @@ def test_mock_pipeline_produces_real_artifacts(tmp_path: Path) -> None:
         record["generator_model_hash"] == run_manifest["weights"]["sha256"] for record in c1_records
     )
 
+    adapted = _run_tool(
+        "05_compute_metrics.py",
+        tmp_path,
+        [
+            "--adapt",
+            "--run",
+            "results/runs/EXP-C1-MOCK/run_manifest.json",
+            "--attacks",
+            "results/adversarial/attack_runs/EXP-MOCK-FGSM.json",
+        ],
+    )
+    assert adapted.returncode == 0, adapted.stderr
+    adapted_records = json.loads(adapted.stdout)["records"]
+    assert adapted_records[0]["exp_id"].endswith("-ADAPTED")
+    assert adapted_records[1]["ood_fraction_adv"] is not None
+    assert adapted_records[1]["mean_temperature_adv"] > 0.0
+
     tracking_doc = tmp_path / "TRACKING.md"
     tracking_doc.write_text(
         "# Tracking\n\n<!-- TRACKING:START -->\nold\n<!-- TRACKING:END -->\n",

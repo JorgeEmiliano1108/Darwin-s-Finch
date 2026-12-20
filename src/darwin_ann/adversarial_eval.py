@@ -14,13 +14,14 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from darwin_ann.adaptation import MahalanobisDetector, selective_tta_batch
 from darwin_ann.attack import (
     ATTACK_RUN_SCHEMA_VERSION,
     AdversarialExamples,
     load_cached_examples,
 )
 from darwin_ann.ensemble import combine_ensemble
-from darwin_ann.model import predict_logits
+from darwin_ann.model import extract_features, predict_logits
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,95 @@ class EnsembleAttackEvaluation(AttackEvaluation):
         for name in ("mean_std_probabilities_clean", "mean_std_probabilities_adv"):
             if getattr(self, name) < 0.0:
                 raise ValueError(f"{name} no puede ser negativo")
+
+
+def evaluate_adapted_on_c0_attacks(
+    model: nn.Module,
+    manifest_path: str | Path,
+    *,
+    detector: MahalanobisDetector,
+    confidence_threshold: float | None = None,
+    results_dir: str | Path | None = None,
+    device: str | torch.device = "auto",
+) -> list[AdaptedAttackEvaluation]:
+    """Evaluate ``model`` with selective TTA gated by OOD/confidence (C1.2).
+
+    The detector must be fitted on reference (validation) features, never on
+    the test examples being evaluated. Clean and adversarial passes are
+    gated on their own features and adapted independently.
+    """
+
+    evaluations = evaluate_on_c0_attacks(
+        model, manifest_path, results_dir=results_dir, device=device
+    )
+    adapted: list[AdaptedAttackEvaluation] = []
+    for evaluation in evaluations:
+        clean_features = extract_features(
+            model, evaluation.clean_input_ids, evaluation.attention_mask, device=device
+        )
+        adv_features = extract_features(
+            model, evaluation.adv_input_ids, evaluation.attention_mask, device=device
+        )
+        clean_ood = detector.is_ood(clean_features)
+        adv_ood = detector.is_ood(adv_features)
+        clean_tta = selective_tta_batch(
+            evaluation.clean_logits, is_ood=clean_ood, confidence_threshold=confidence_threshold
+        )
+        adv_tta = selective_tta_batch(
+            evaluation.adv_logits, is_ood=adv_ood, confidence_threshold=confidence_threshold
+        )
+        adapted.append(
+            AdaptedAttackEvaluation(
+                attack=evaluation.attack,
+                epsilon=evaluation.epsilon,
+                iterations=evaluation.iterations,
+                seed=evaluation.seed,
+                cache_key=evaluation.cache_key,
+                labels=evaluation.labels,
+                clean_logits=clean_tta.logits,
+                adv_logits=adv_tta.logits,
+                clean_preds=clean_tta.logits.argmax(dim=-1),
+                adv_preds=adv_tta.logits.argmax(dim=-1),
+                record_ids=evaluation.record_ids,
+                guide_seqs=evaluation.guide_seqs,
+                clean_input_ids=evaluation.clean_input_ids,
+                adv_input_ids=evaluation.adv_input_ids,
+                attention_mask=evaluation.attention_mask,
+                ood_fraction_clean=float(clean_ood.float().mean().item()),
+                ood_fraction_adv=float(adv_ood.float().mean().item()),
+                activated_fraction_clean=float(clean_tta.activated.float().mean().item()),
+                activated_fraction_adv=float(adv_tta.activated.float().mean().item()),
+                mean_temperature_clean=float(clean_tta.temperatures.mean().item()),
+                mean_temperature_adv=float(adv_tta.temperatures.mean().item()),
+            )
+        )
+    return adapted
+
+
+@dataclass(frozen=True)
+class AdaptedAttackEvaluation(AttackEvaluation):
+    """Predictions after selective TTA, with its gating diagnostics."""
+
+    ood_fraction_clean: float
+    ood_fraction_adv: float
+    activated_fraction_clean: float
+    activated_fraction_adv: float
+    mean_temperature_clean: float
+    mean_temperature_adv: float
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in (
+            "ood_fraction_clean",
+            "ood_fraction_adv",
+            "activated_fraction_clean",
+            "activated_fraction_adv",
+        ):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} debe estar en [0, 1]")
+        for name in ("mean_temperature_clean", "mean_temperature_adv"):
+            if getattr(self, name) <= 0.0:
+                raise ValueError(f"{name} debe ser positivo")
 
 
 def evaluate_ensemble_on_c0_attacks(

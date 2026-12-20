@@ -9,6 +9,7 @@ from darwin_ann.adaptation import (
     fit_mahalanobis,
     one_step_tta,
     selective_tta,
+    selective_tta_batch,
 )
 
 
@@ -103,6 +104,42 @@ def test_selective_tta_is_a_noop_when_confident_and_in_distribution() -> None:
     assert result.activated is False
     assert result.temperature == 1.0
     assert torch.equal(result.logits, logits)
+
+
+def test_selective_tta_batch_only_adapts_flagged_examples() -> None:
+    logits = torch.tensor([[2.0, 0.0], [0.3, 0.0], [2.0, 0.0]])
+    original = logits.clone()
+
+    result = selective_tta_batch(logits, is_ood=torch.tensor([True, False, False]))
+
+    assert result.activated.tolist() == [True, False, False]
+    assert result.temperatures[1] == pytest.approx(1.0)
+    assert result.temperatures[2] == pytest.approx(1.0)
+    assert 0.5 <= float(result.temperatures[0]) <= 2.0
+    assert torch.equal(result.logits[1], original[1])
+    assert torch.equal(result.logits[2], original[2])
+    assert torch.equal(logits, original)
+    assert result.entropy_after <= result.entropy_before + 1e-6
+
+
+def test_selective_tta_batch_activates_low_confidence_examples() -> None:
+    logits = torch.tensor([[2.0, 0.0], [0.3, 0.0], [2.0, 0.0]])
+
+    result = selective_tta_batch(
+        logits,
+        is_ood=torch.tensor([False, False, False]),
+        confidence_threshold=0.8,
+    )
+
+    assert result.activated.tolist() == [False, True, False]
+    with pytest.raises(ValueError, match="is_ood"):
+        selective_tta_batch(logits, is_ood=torch.tensor([True, False]))
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        selective_tta_batch(
+            logits,
+            is_ood=torch.tensor([False, False, False]),
+            confidence_threshold=1.5,
+        )
 
 
 def test_selective_tta_activates_for_ood_or_low_confidence() -> None:

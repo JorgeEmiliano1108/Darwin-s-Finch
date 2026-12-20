@@ -13,6 +13,7 @@ from darwin_ann.artifacts import write_once_json
 from darwin_ann.attack import AttackContext, run_attack, write_attack_run_manifest
 from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
 from darwin_ann.metrics_report import (
+    build_adapted_metrics_records,
     build_ensemble_metrics_records,
     build_metrics_records,
     metric_id,
@@ -270,6 +271,26 @@ def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
     assert all(record["uncertainty"] is None for record in records)
     assert all(record["sanity_threshold"] is None for record in records)
     assert "weights_changed" in records[0]["reason"]
+
+
+def test_adapted_metrics_use_a_reference_loader(tmp_path: Path) -> None:
+    from tests.support import make_loaders
+
+    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+    reference_loader = make_loaders(tmp_path / "reference")["val"]
+
+    records = build_adapted_metrics_records(
+        manifest_path, attack_path, reference_loader=reference_loader
+    )
+
+    assert [record["attack"] for record in records] == ["None", "FGSM"]
+    assert all(record["valid"] is True for record in records)
+    assert records[0]["exp_id"].endswith("-ADAPTED")
+    assert records[0]["ood_fraction_clean"] is None
+    assert 0.0 <= records[1]["ood_fraction_clean"] <= 1.0
+    assert 0.0 <= records[1]["activated_fraction_adv"] <= 1.0
+    assert records[1]["mean_temperature_adv"] > 0.0
+    assert records[1]["adaptation"]["ood_quantile"] == 0.95
 
 
 def test_ensemble_metrics_combine_member_runs(tmp_path: Path) -> None:
