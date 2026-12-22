@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -21,10 +22,11 @@ from darwin_ann.attack import (
     run_attack,
     write_attack_run_manifest,
 )
-from darwin_ann.config import ModelConfig, PlasticityConfig
-from darwin_ann.model import build_c0, predict_logits
+from darwin_ann.config import PlasticityConfig
+from darwin_ann.model import predict_logits
 from darwin_ann.plasticity import build_c1
-from darwin_ann.tokenization import CharTokenizer, token_space_for
+from darwin_ann.tokenization import TokenSpace
+from tests.support import encode
 
 SEQUENCES = (
     "ACGTACGTACGTACGTACGTACGT",
@@ -32,8 +34,8 @@ SEQUENCES = (
 )
 
 
-def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
-    encodings = tokenizer(list(SEQUENCES), max_length=max_length, padding="max_length")
+def _loader(tokenizer: Any, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
+    encodings = encode(tokenizer, list(SEQUENCES), max_length=max_length)
     return [
         {
             "input_ids": encodings["input_ids"],
@@ -45,14 +47,12 @@ def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str,
     ]
 
 
-def _c0_attacks(tmp_path: Path):
-    tokenizer = CharTokenizer()
+def _c0_attacks(tmp_path: Path, model, tokenizer, token_space: TokenSpace):
     torch.manual_seed(0)
-    model = build_c0(ModelConfig(use_mock=True))
     results_dir = tmp_path / "adversarial"
     context = AttackContext(
         model=model,
-        token_space=token_space_for(tokenizer),
+        token_space=token_space,
         model_hash="c0-model-hash",
         split_hash="split-hash",
         max_length=30,
@@ -79,8 +79,12 @@ def _c0_attacks(tmp_path: Path):
     return model, results_dir, manifest, result
 
 
-def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
-    c0, results_dir, manifest_path, attack = _c0_attacks(tmp_path)
+def test_c1_evaluates_the_same_cached_examples(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    c0, results_dir, manifest_path, attack = _c0_attacks(
+        tmp_path, real_model, real_tokenizer, real_token_space
+    )
     c1 = build_c1(
         c0,
         PlasticityConfig(sparsity=0.25, noise_std=0.02, mask_ratio=0.2),
@@ -111,13 +115,18 @@ def test_c1_evaluates_the_same_cached_examples(tmp_path: Path) -> None:
     assert not (results_dir / "attack_runs" / "EXP-C1.json").exists()
 
 
-def test_adapted_evaluation_applies_selective_tta(tmp_path: Path) -> None:
-    c0, _, manifest_path, attack = _c0_attacks(tmp_path)
+def test_adapted_evaluation_applies_selective_tta(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    c0, _, manifest_path, attack = _c0_attacks(
+        tmp_path, real_model, real_tokenizer, real_token_space
+    )
     generator = torch.Generator().manual_seed(0)
+    hidden = real_model.config.hidden_size
     reference_features = torch.cat(
         [
-            torch.randn(20, 16, generator=generator) * 0.1 - 2.0,
-            torch.randn(20, 16, generator=generator) * 0.1 + 2.0,
+            torch.randn(20, hidden, generator=generator) * 0.1 - 2.0,
+            torch.randn(20, hidden, generator=generator) * 0.1 + 2.0,
         ]
     )
     reference_labels = torch.cat(
@@ -140,8 +149,12 @@ def test_adapted_evaluation_applies_selective_tta(tmp_path: Path) -> None:
     assert evaluation.mean_temperature_adv > 0.0
 
 
-def test_ensemble_evaluation_combines_member_logits(tmp_path: Path) -> None:
-    c0, results_dir, manifest_path, attack = _c0_attacks(tmp_path)
+def test_ensemble_evaluation_combines_member_logits(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    c0, results_dir, manifest_path, attack = _c0_attacks(
+        tmp_path, real_model, real_tokenizer, real_token_space
+    )
     c1 = build_c1(
         c0,
         PlasticityConfig(sparsity=0.25, noise_std=0.02, mask_ratio=0.2),
@@ -170,15 +183,19 @@ def test_ensemble_evaluation_combines_member_logits(tmp_path: Path) -> None:
     assert torch.allclose(evaluation.adv_logits, expected_adv, atol=1e-6)
 
 
-def test_ensemble_evaluation_requires_two_members(tmp_path: Path) -> None:
-    c0, _, manifest_path, _ = _c0_attacks(tmp_path)
+def test_ensemble_evaluation_requires_two_members(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    c0, _, manifest_path, _ = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
 
     with pytest.raises(ValueError, match="al menos dos"):
         evaluate_ensemble_on_c0_attacks([c0], manifest_path)
 
 
-def test_cached_examples_carry_record_and_guide_identity(tmp_path: Path) -> None:
-    _, results_dir, _, attack = _c0_attacks(tmp_path)
+def test_cached_examples_carry_record_and_guide_identity(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
 
     examples = load_cached_examples(results_dir, attack.cache_key)
 
@@ -187,8 +204,10 @@ def test_cached_examples_carry_record_and_guide_identity(tmp_path: Path) -> None
     assert examples.n_examples == 2
 
 
-def test_cache_without_record_identity_is_rejected(tmp_path: Path) -> None:
-    _, results_dir, _, attack = _c0_attacks(tmp_path)
+def test_cache_without_record_identity_is_rejected(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
     artifact = results_dir / f"{attack.cache_key}.pt"
     manifest = results_dir / f"{attack.cache_key}.json"
     payload = torch.load(artifact, map_location="cpu", weights_only=True)
@@ -202,8 +221,10 @@ def test_cache_without_record_identity_is_rejected(tmp_path: Path) -> None:
         load_cached_examples(results_dir, attack.cache_key)
 
 
-def test_c1_evaluation_rejects_an_artifact_from_another_model(tmp_path: Path) -> None:
-    _, results_dir, _, attack = _c0_attacks(tmp_path)
+def test_c1_evaluation_rejects_an_artifact_from_another_model(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
 
     with pytest.raises(ValueError, match="otro modelo"):
         load_cached_examples(
@@ -213,8 +234,10 @@ def test_c1_evaluation_rejects_an_artifact_from_another_model(tmp_path: Path) ->
         )
 
 
-def test_c1_evaluation_rejects_an_artifact_from_another_split(tmp_path: Path) -> None:
-    _, results_dir, _, attack = _c0_attacks(tmp_path)
+def test_c1_evaluation_rejects_an_artifact_from_another_split(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
 
     with pytest.raises(ValueError, match="otro split"):
         load_cached_examples(
@@ -224,7 +247,7 @@ def test_c1_evaluation_rejects_an_artifact_from_another_split(tmp_path: Path) ->
         )
 
 
-def test_c1_evaluation_rejects_a_manifest_without_runs(tmp_path: Path) -> None:
+def test_c1_evaluation_rejects_a_manifest_without_runs(tmp_path: Path, real_model) -> None:
     path = write_once_json(
         tmp_path / "attack_runs" / "EXP-EMPTY.json",
         {
@@ -238,19 +261,21 @@ def test_c1_evaluation_rejects_a_manifest_without_runs(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="no contiene ataques"):
-        evaluate_on_c0_attacks(build_c0(ModelConfig(use_mock=True)), path)
+        evaluate_on_c0_attacks(real_model, path)
 
 
-def test_c1_evaluation_requires_the_manifest(tmp_path: Path) -> None:
+def test_c1_evaluation_requires_the_manifest(tmp_path: Path, real_model) -> None:
     with pytest.raises(FileNotFoundError, match="manifiesto"):
         evaluate_on_c0_attacks(
-            build_c0(ModelConfig(use_mock=True)),
+            real_model,
             tmp_path / "absent.json",
         )
 
 
-def test_tampered_artifact_is_rejected(tmp_path: Path) -> None:
-    _, results_dir, _, attack = _c0_attacks(tmp_path)
+def test_tampered_artifact_is_rejected(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    _, results_dir, _, attack = _c0_attacks(tmp_path, real_model, real_tokenizer, real_token_space)
     artifact = results_dir / f"{attack.cache_key}.pt"
     payload = torch.load(artifact, map_location="cpu", weights_only=True)
     payload["adv_input_ids"][0, 0] = 1
@@ -260,9 +285,9 @@ def test_tampered_artifact_is_rejected(tmp_path: Path) -> None:
         load_cached_examples(results_dir, attack.cache_key)
 
 
-def test_manifest_schema_is_validated(tmp_path: Path) -> None:
+def test_manifest_schema_is_validated(tmp_path: Path, real_model) -> None:
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps({"schema_version": 99, "runs": []}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="esquema"):
-        evaluate_on_c0_attacks(build_c0(ModelConfig(use_mock=True)), path)
+        evaluate_on_c0_attacks(real_model, path)

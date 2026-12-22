@@ -11,6 +11,10 @@ from __future__ import annotations
 import os
 
 os.environ.setdefault("MPLBACKEND", "Agg")
+# The suite is CPU-only by contract: it must behave like CI (no GPU runner)
+# and never compete for the small local GPU. An explicit CUDA_VISIBLE_DEVICES
+# from the caller still wins.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import pytest
 
