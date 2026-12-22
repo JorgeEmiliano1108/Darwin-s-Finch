@@ -1,0 +1,27 @@
+defaults:
+  - base
+
+exp_id: EXP-SYNTHETIC-001
+
+data:
+  raw_dir: data/raw/circle_seq_synthetic
+  processed_path: data/processed/circle_seq_synthetic.parquet
+  splits_dir: data/splits_synthetic
+  max_length: 32
+  batch_size: 4
+  synthetic: true
+  synthetic_guides: 20
+  synthetic_records_per_guide: 2
+
+model:
+  num_labels: 2
+
+training:
+  optimizer: adamw
+  lr: 5.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  grad_clip: 1.0
+  epochs: 1
+  patience: 2
+  use_amp: false

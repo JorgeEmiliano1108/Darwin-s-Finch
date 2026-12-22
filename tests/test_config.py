@@ -20,14 +20,14 @@ def _write(path: Path, content: str) -> Path:
 @pytest.mark.parametrize(
     "name",
     [
-        "c0_mock.yaml",
+        "c0_synthetic.yaml",
         "c0_dnabert2.yaml",
-        "c1_mock.yaml",
+        "c1_synthetic.yaml",
         "c1_pruning.yaml",
-        "advtrain_mock.yaml",
-        "freelb_mock.yaml",
-        "adfar_mock.yaml",
-        "sam_mock.yaml",
+        "advtrain_synthetic.yaml",
+        "freelb_synthetic.yaml",
+        "adfar_synthetic.yaml",
+        "sam_synthetic.yaml",
         "attacks/fgsm.yaml",
         "attacks/pgd.yaml",
     ],
@@ -47,15 +47,15 @@ def test_attack_configs_are_full_configs_with_their_own_exp_id() -> None:
     assert fgsm.attack is not None
     assert fgsm.attack.attack == "fgsm"
     assert fgsm.attack.iterations == (1,)
-    assert fgsm.attack.source_exp_id == "EXP-MOCK-001"
-    assert fgsm.data.splits_dir == Path("data/splits_mock")
-    assert fgsm.exp_id == "EXP-MOCK-FGSM"
+    assert fgsm.attack.source_exp_id == "EXP-SYNTHETIC-001"
+    assert fgsm.data.splits_dir == Path("data/splits_synthetic")
+    assert fgsm.exp_id == "EXP-SYNTHETIC-FGSM"
     assert fgsm.training.exp_id == fgsm.exp_id
 
     assert pgd.attack is not None
     assert pgd.attack.attack == "pgd"
     assert pgd.attack.iterations == (10, 20)
-    assert pgd.exp_id == "EXP-MOCK-PGD"
+    assert pgd.exp_id == "EXP-SYNTHETIC-PGD"
 
 
 def test_fgsm_rejects_iterations_other_than_one(tmp_path: Path) -> None:
@@ -83,25 +83,26 @@ def test_defaults_are_resolved_recursively() -> None:
     assert app.plasticity.sparsity == 0.30
 
 
-def test_mock_config_overrides_data_and_exp_id() -> None:
-    app = load_config(CONFIGS / "c0_mock.yaml")
+def test_synthetic_config_overrides_data_and_exp_id() -> None:
+    app = load_config(CONFIGS / "c0_synthetic.yaml")
 
-    assert app.model.use_mock is True
+    assert app.model.model_id == "zhihan1996/DNABERT-2-117M"
     assert app.data.synthetic is True
     assert app.data.batch_size == 4
-    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
-    assert app.exp_id == "EXP-MOCK-001"
+    assert app.data.max_length == 32
+    assert app.data.raw_dir == Path("data/raw/circle_seq_synthetic")
+    assert app.exp_id == "EXP-SYNTHETIC-001"
 
 
-def test_c1_mock_config_targets_c0_and_writes_c1_weights() -> None:
-    app = load_config(CONFIGS / "c1_mock.yaml")
+def test_c1_synthetic_config_targets_c0_and_writes_c1_weights() -> None:
+    app = load_config(CONFIGS / "c1_synthetic.yaml")
 
-    assert app.model.use_mock is True
-    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
-    assert app.exp_id == "EXP-C1-MOCK"
+    assert app.model.model_id == "zhihan1996/DNABERT-2-117M"
+    assert app.data.raw_dir == Path("data/raw/circle_seq_synthetic")
+    assert app.exp_id == "EXP-C1-SYNTHETIC"
     assert app.training.weights_dir == Path("models/c1")
     assert app.plasticity is not None
-    assert app.plasticity.source_exp_id == "EXP-MOCK-001"
+    assert app.plasticity.source_exp_id == "EXP-SYNTHETIC-001"
     assert app.plasticity.source_weights_dir == Path("models/c0")
     assert app.plasticity.recovery_epochs == 1
 
@@ -123,15 +124,14 @@ def test_production_config_pins_revision_and_uses_data_batch_size() -> None:
     assert app.training.exp_id == app.exp_id
 
 
-def test_production_model_requires_a_pinned_revision() -> None:
+def test_model_requires_a_pinned_revision() -> None:
     with pytest.raises(ValueError, match="revision"):
-        ModelConfig(use_mock=False, revision=None)
+        ModelConfig(revision=None)
     with pytest.raises(ValueError, match="revision"):
-        ModelConfig(use_mock=False, revision="main")
+        ModelConfig(revision="main")
 
-    pinned = ModelConfig(use_mock=False, revision="a" * 40)
+    pinned = ModelConfig(revision="a" * 40)
     assert pinned.revision == "a" * 40
-    assert ModelConfig(use_mock=True, revision=None).revision is None
 
 
 def test_to_dict_is_json_serializable_and_single_seed() -> None:

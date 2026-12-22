@@ -1,14 +1,12 @@
-"""Slow smoke test against the pinned real DNABERT-2 checkpoint.
+"""Smoke test of the full pipeline against the pinned DNABERT-2 checkpoint.
 
-Run explicitly with ``pytest -m slow``. The default suite excludes this marker
-(ADR-0013).
+The suite always uses the real checkpoint (ADR-0025), so no marker is needed.
 """
 
 from __future__ import annotations
 
 import json
 
-import pytest
 import torch
 
 from darwin_ann.adversarial_eval import evaluate_on_c0_attacks
@@ -26,8 +24,6 @@ from darwin_ann.plasticity import MaskedLinear
 from darwin_ann.runs import sha256_path
 from darwin_ann.tokenization import build_tokenizer, token_space_for
 from darwin_ann.training import save_checkpoint
-
-pytestmark = pytest.mark.slow
 
 SEQUENCES = (
     "ACGTACGTACGTACGTACGTACGTACGTACGT",
@@ -56,7 +52,7 @@ def _batch(tokenizer, *, max_length: int = 32) -> dict[str, torch.Tensor]:
 
 
 def test_real_dnabert2_train_attack_c1_and_metrics(tmp_path) -> None:
-    model_cfg = ModelConfig(use_mock=False, num_labels=2)
+    model_cfg = ModelConfig(num_labels=2)
     tokenizer = build_tokenizer(model_cfg)
     model = build_c0(model_cfg)
     device = resolve_device("cpu")

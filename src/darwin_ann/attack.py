@@ -916,7 +916,7 @@ def _forward_logits(
 
 
 def _embedding_layer(model: nn.Module) -> nn.Embedding:
-    """Return the token embedding module for both mock and HuggingFace models."""
+    """Return the token embedding module of the model."""
 
     candidates = [
         (name, module) for name, module in model.named_modules() if isinstance(module, nn.Embedding)

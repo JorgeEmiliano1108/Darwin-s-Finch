@@ -1,10 +1,10 @@
 defaults:
-  - c0_mock
+  - c0_synthetic
 
-exp_id: EXP-NEG-MOCK-001
+exp_id: EXP-NEG-SYNTHETIC-001
 
 data:
-  splits_dir: data/splits_negatives_mock
+  splits_dir: data/splits_negatives_synthetic
 
 negatives:
   enabled: true

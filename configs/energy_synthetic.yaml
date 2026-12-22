@@ -1,6 +1,6 @@
 # Supuestos de energía para la estimación a priori.
 # Sustituir por medición local y por el factor oficial de la red, citado y fechado.
-budget_config: configs/budget_mock.yaml
+budget_config: configs/budget_synthetic.yaml
 
 power_watts: 120          # supuesto: TDP de la RTX 4050; no es una medición
 power_range_watts: [80, 140]

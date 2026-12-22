@@ -30,7 +30,6 @@ model:
   revision: 7bce263b15377fc15361f52cfab88f8b586abda0
   num_labels: 2
   dropout: 0.1
-  use_mock: false
 
 training:
   optimizer: adamw

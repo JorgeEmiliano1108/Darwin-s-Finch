@@ -529,14 +529,14 @@ def test_synthetic_generator_is_valid_and_deterministic() -> None:
     assert list(first.columns) == list(REQUIRED_COLUMNS)
 
 
-def test_load_config_from_mock() -> None:
-    config_path = Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml"
+def test_load_synthetic_config() -> None:
+    config_path = Path(__file__).resolve().parents[1] / "configs" / "c0_synthetic.yaml"
     app = load_config(config_path)
 
-    assert app.data.max_length == 128
+    assert app.data.max_length == 32
     assert app.data.batch_size == 4
     assert app.seed == 42
-    assert app.data.raw_dir == Path("data/raw/circle_seq_mock")
+    assert app.data.raw_dir == Path("data/raw/circle_seq_synthetic")
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 defaults:
-  - c0_mock
+  - c0_synthetic
 
-exp_id: EXP-FREELB-MOCK
+exp_id: EXP-FREELB-SYNTHETIC
 
 training:
   adversarial: true

@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     base_configs = {name: load_config(Path(path)) for name, path in matrix["conditions"].items()}
-    folds_dir = Path(matrix.get("folds_dir", "data/splits_mock/folds"))
+    folds_dir = Path(matrix.get("folds_dir", "data/splits_synthetic/folds"))
 
     def execute(spec: object) -> dict[str, float]:
         base = base_configs[spec.condition]

@@ -100,7 +100,6 @@ def render_model_card(
             f"{_value(manifest.get('training'), 'epochs_run')}",
             f"- Dispositivo: {_value(manifest.get('training'), 'device')}",
             f"- Backbone congelado: {_value(model_config, 'freeze_embeddings')}",
-            f"- Modelo mock: {_value(model_config, 'use_mock')}",
             "",
             "## 6. Métricas de evaluación",
             "",

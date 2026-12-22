@@ -1,7 +1,7 @@
 defaults:
-  - c0_mock
+  - c0_synthetic
 
-exp_id: EXP-SAM-MOCK
+exp_id: EXP-SAM-SYNTHETIC
 
 training:
   adversarial: true

@@ -1285,7 +1285,7 @@ def build_dataloaders(
 
 
 def generate_synthetic_circle_seq(cfg: DataConfig) -> pd.DataFrame:
-    """Build a deterministic mock dataset with mismatches, bulges and both labels."""
+    """Build a deterministic synthetic dataset with mismatches, bulges and both labels."""
 
     rng = random.Random(cfg.seed)
     rows: list[dict[str, Any]] = []

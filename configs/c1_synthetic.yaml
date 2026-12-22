@@ -1,7 +1,7 @@
 defaults:
-  - c0_mock
+  - c0_synthetic
 
-exp_id: EXP-C1-MOCK
+exp_id: EXP-C1-SYNTHETIC
 
 plasticity:
   sparsity: 0.30
@@ -9,7 +9,7 @@ plasticity:
   noise_std: 0.01
   mask_ratio: 0.1
   recovery_epochs: 1
-  source_exp_id: EXP-MOCK-001
+  source_exp_id: EXP-SYNTHETIC-001
 
 training:
   weights_dir: models/c1

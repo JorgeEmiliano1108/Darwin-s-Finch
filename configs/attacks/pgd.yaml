@@ -1,14 +1,14 @@
 defaults:
-  - ../c0_mock
+  - ../c0_synthetic
 
-exp_id: EXP-MOCK-PGD
+exp_id: EXP-SYNTHETIC-PGD
 
 attack:
   attack: pgd
   epsilon: [0.01, 0.05, 0.10]
   iterations: [10, 20]
   results_dir: results/adversarial
-  source_exp_id: EXP-MOCK-001
+  source_exp_id: EXP-SYNTHETIC-001
 
 training:
   device: cpu

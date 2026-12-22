@@ -1,14 +1,14 @@
 defaults:
-  - ../c0_mock
+  - ../c0_synthetic
 
-exp_id: EXP-MOCK-FGSM
+exp_id: EXP-SYNTHETIC-FGSM
 
 attack:
   attack: fgsm
   epsilon: [0.01, 0.05, 0.10]
   iterations: [1]
   results_dir: results/adversarial
-  source_exp_id: EXP-MOCK-001
+  source_exp_id: EXP-SYNTHETIC-001
 
 training:
   device: cpu

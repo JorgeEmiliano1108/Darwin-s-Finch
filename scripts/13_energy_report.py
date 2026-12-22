@@ -32,7 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     budget_payload = yaml.safe_load(
-        (Path(config.get("budget_config", "configs/budget_mock.yaml"))).read_text(encoding="utf-8")
+        (Path(config.get("budget_config", "configs/budget_synthetic.yaml"))).read_text(
+            encoding="utf-8"
+        )
     )
     entries = [
         BudgetEntry(condition=name, **values)

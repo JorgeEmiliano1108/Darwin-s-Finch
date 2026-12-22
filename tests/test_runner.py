@@ -261,7 +261,7 @@ def test_aggregate_records_rejects_empty_input() -> None:
 
 
 def test_trial_config_payload_is_reloadable(tmp_path: Path) -> None:
-    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml")
+    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_synthetic.yaml")
 
     payload = trial_config_payload(
         app,
@@ -280,7 +280,7 @@ def test_trial_config_payload_is_reloadable(tmp_path: Path) -> None:
 
 
 def test_trial_config_payload_rejects_a_negative_seed() -> None:
-    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_mock.yaml")
+    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_synthetic.yaml")
 
     with pytest.raises(ValueError, match="seed"):
         trial_config_payload(app, exp_id="EXP-TRIAL-001", seed=-1)

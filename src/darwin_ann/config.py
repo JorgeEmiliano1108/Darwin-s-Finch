@@ -143,25 +143,16 @@ class ModelConfig:
     num_labels: int = 2
     dropout: float = 0.1
     freeze_embeddings: bool = False
-    use_mock: bool = False
-    mock_vocab_size: int = 32
-    mock_hidden_size: int = 16
 
     def __post_init__(self) -> None:
         if not self.model_id:
             raise ValueError("model_id no puede estar vacío")
-        if not self.use_mock and not _PINNED_REVISION_RE.fullmatch(self.revision or ""):
-            raise ValueError(
-                "revision debe ser un commit SHA de 40 caracteres cuando use_mock=False"
-            )
+        if not _PINNED_REVISION_RE.fullmatch(self.revision or ""):
+            raise ValueError("revision debe ser un commit SHA de 40 caracteres")
         if self.num_labels < 2:
             raise ValueError("num_labels debe ser al menos 2")
         if not 0.0 <= self.dropout < 1.0:
             raise ValueError("dropout debe estar en [0, 1)")
-        if self.mock_vocab_size <= 4:
-            raise ValueError("mock_vocab_size debe ser mayor que 4")
-        if self.mock_hidden_size <= 0:
-            raise ValueError("mock_hidden_size debe ser mayor que 0")
 
 
 @dataclass(frozen=True)

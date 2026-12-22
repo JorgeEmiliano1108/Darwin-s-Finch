@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import DataLoader
 from transformers import AutoModelForSequenceClassification
@@ -30,87 +27,8 @@ __all__ = [
 ]
 
 
-class _MockDNABERT(nn.Module):
-    """Small local stand-in with the HuggingFace classifier interface.
-
-    It deliberately has no network dependency so the unit tests run in
-    milliseconds. It exposes ``config.num_labels`` and ``classifier`` just like
-    a HuggingFace sequence-classification model.
-    """
-
-    def __init__(
-        self,
-        vocab_size: int,
-        hidden_size: int,
-        num_labels: int,
-        dropout: float,
-    ) -> None:
-        super().__init__()
-        self.config = SimpleNamespace(
-            vocab_size=vocab_size,
-            hidden_size=hidden_size,
-            num_labels=num_labels,
-            hidden_dropout_prob=dropout,
-            classifier_dropout=dropout,
-            model_type="mock-dnabert",
-        )
-        self.embedding = nn.Embedding(vocab_size, hidden_size, padding_idx=0)
-        self.encoder = nn.Linear(hidden_size, hidden_size)
-        self.activation = nn.Tanh()
-        self.dropout = nn.Dropout(dropout)
-        self.classifier = nn.Linear(hidden_size, num_labels)
-
-    def pooled_features(
-        self,
-        input_ids: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        hidden = self.embedding(input_ids)
-        if attention_mask is not None:
-            mask = attention_mask.unsqueeze(-1).to(hidden.dtype)
-            hidden = hidden * mask
-        hidden = self.activation(self.encoder(hidden))
-        hidden = self.dropout(hidden)
-        if attention_mask is None:
-            return hidden.mean(dim=1)
-        denominator = attention_mask.sum(dim=1, keepdim=True).clamp(min=1)
-        return (hidden * attention_mask.unsqueeze(-1)).sum(dim=1) / denominator
-
-    def forward(
-        self,
-        input_ids: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-    ) -> SimpleNamespace:
-        pooled = self.pooled_features(input_ids, attention_mask)
-        logits = self.classifier(pooled)
-        loss = F.cross_entropy(logits, labels) if labels is not None else None
-        return SimpleNamespace(loss=loss, logits=logits)
-
-    def save_pretrained(self, save_directory: str | Path, **_: Any) -> None:
-        directory = Path(save_directory)
-        directory.mkdir(parents=True, exist_ok=True)
-        torch.save(self.state_dict(), directory / "pytorch_model.bin")
-        (directory / "config.json").write_text(
-            json.dumps(vars(self.config), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
-
 def build_c0(cfg: ModelConfig) -> nn.Module:
-    """Build the C0 binary classifier.
-
-    ``cfg.use_mock=True`` returns a tiny local model and never touches the
-    network. The production path loads DNABERT-2 with a pinned revision.
-    """
-
-    if cfg.use_mock:
-        return _MockDNABERT(
-            vocab_size=cfg.mock_vocab_size,
-            hidden_size=cfg.mock_hidden_size,
-            num_labels=cfg.num_labels,
-            dropout=cfg.dropout,
-        )
+    """Build the C0 binary classifier from the pinned DNABERT-2 checkpoint."""
 
     model = AutoModelForSequenceClassification.from_pretrained(
         cfg.model_id,
@@ -210,10 +128,10 @@ def extract_features(
 ) -> torch.Tensor:
     """Return pooled features (N, D) for explicit token ids, without training.
 
-    The pooled representation is the input of the classifier: the mock model
-    exposes it as ``pooled_features`` and Hugging Face sequence classifiers
-    expose it through their base model's pooler (or a masked mean of the last
-    hidden state). Models with neither seam fail closed.
+    The pooled representation is the input of the classifier: Hugging Face
+    sequence classifiers expose it through their base model's pooler (or a
+    masked mean of the last hidden state). Models with neither seam fail
+    closed.
     """
 
     def _features(ids: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
