@@ -367,9 +367,10 @@ def _feature_scatter(clean_outputs: Any, adversarial_outputs: Any) -> torch.Tens
 
 def _representations(outputs: Any) -> torch.Tensor:
     hidden = getattr(outputs, "hidden_states", None)
-    if hidden:
-        return hidden[-1].mean(dim=1)
-    return outputs.logits
+    if hidden is None:
+        return outputs.logits
+    last = hidden[-1] if isinstance(hidden, (tuple, list)) else hidden
+    return last.mean(dim=1)
 
 
 def _sam_perturb(model: nn.Module, rho: float) -> dict[str, torch.Tensor]:

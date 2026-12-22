@@ -4,24 +4,37 @@ from __future__ import annotations
 
 import random
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from torch.utils.data import DataLoader
 
-from darwin_ann.config import DataConfig
+from darwin_ann.config import DataConfig, ModelConfig
 from darwin_ann.data import (
     REQUIRED_COLUMNS,
     build_dataloaders,
     prepare_splits,
 )
-from darwin_ann.tokenization import CharTokenizer
+from darwin_ann.tokenization import build_tokenizer
 
 __all__ = [
-    "CharTokenizer",
+    "encode",
     "make_data_config",
     "make_loaders",
     "make_synthetic_df",
 ]
+
+
+def encode(tokenizer: Any, sequences: list[str], *, max_length: int = 32) -> dict[str, Any]:
+    """Tokenize synthetic sequences the way the data pipeline does."""
+
+    return tokenizer(
+        sequences,
+        max_length=max_length,
+        padding="max_length",
+        truncation=True,
+        return_tensors="pt",
+    )
 
 
 def make_synthetic_df(
@@ -77,6 +90,7 @@ def make_data_config(tmp_path: Path, **overrides: object) -> DataConfig:
         "processed_path": tmp_path / "processed" / "circle_seq.parquet",
         "splits_dir": tmp_path / "splits",
         "batch_size": 4,
+        "max_length": 32,
         "seed": 7,
     }
     values.update(overrides)
@@ -87,6 +101,7 @@ def make_loaders(
     tmp_path: Path,
     n_guides: int = 20,
     records_per_guide: int = 5,
+    tokenizer: Any = None,
     **overrides: object,
 ) -> dict[str, DataLoader]:
     df = make_synthetic_df(
@@ -95,4 +110,6 @@ def make_loaders(
     )
     cfg = make_data_config(tmp_path, **overrides)
     splits = prepare_splits(df, cfg)
-    return build_dataloaders(splits, CharTokenizer(), cfg)
+    if tokenizer is None:
+        tokenizer = build_tokenizer(ModelConfig(), local_files_only=True)
+    return build_dataloaders(splits, tokenizer, cfg)

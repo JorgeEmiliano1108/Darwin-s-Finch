@@ -14,14 +14,12 @@ from darwin_ann.config import ModelConfig, TrainConfig
 from darwin_ann.model import (
     EvalResult,
     _prefer_portable_attention,
-    build_c0,
     evaluate,
     extract_features,
     finetune_c0,
     predict_logits,
 )
-from darwin_ann.tokenization import ACGTTokenSpace
-from tests.support import make_loaders
+from tests.support import encode, make_loaders
 
 
 def _train_config(tmp_path: Path, exp_id: str = "run-1", **overrides: object) -> TrainConfig:
@@ -31,32 +29,32 @@ def _train_config(tmp_path: Path, exp_id: str = "run-1", **overrides: object) ->
         "exp_id": exp_id,
         "epochs": 1,
         "patience": 2,
-        "lr": 1e-3,
+        "lr": 5e-5,
         "use_amp": False,
     }
     values.update(overrides)
     return TrainConfig(**values)  # type: ignore[arg-type]
 
 
-def _constant_loader(label: int, n: int = 4) -> DataLoader:
+def _constant_loader(tokenizer: object, label: int, n: int = 4) -> DataLoader:
     batch = {
-        "input_ids": torch.randint(1, 5, (n, 128)),
-        "attention_mask": torch.ones(n, 128, dtype=torch.long),
+        **encode(tokenizer, ["ACGTACGTACGTACGTACGT"] * n),
         "labels": torch.full((n,), label, dtype=torch.long),
     }
     return DataLoader([batch], batch_size=1, collate_fn=lambda items: items[0])
 
 
-def test_build_c0_returns_two_label_classifier() -> None:
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_build_c0_returns_two_label_classifier(
+    real_model: nn.Module, real_tokenizer: object
+) -> None:
+    model = real_model
 
     assert isinstance(model, nn.Module)
     assert model.config.num_labels == 2
     assert model.classifier.out_features == 2
 
-    input_ids = torch.randint(1, 5, (2, 128))
-    attention_mask = torch.ones_like(input_ids)
-    outputs = model(input_ids=input_ids, attention_mask=attention_mask)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT", "TGCATGCATGCATGCATGCA"])
+    outputs = model(**encoded)
 
     assert outputs.logits.shape == (2, 2)
 
@@ -86,34 +84,40 @@ def test_portable_attention_is_always_forced() -> None:
         assert block.dropout.p == 0.1
 
 
-def test_predict_logits_returns_cpu_logits_without_changing_mode() -> None:
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_predict_logits_returns_cpu_logits_without_changing_mode(
+    real_model: nn.Module, real_tokenizer: object
+) -> None:
+    model = real_model
     model.train()
-    input_ids = torch.randint(1, 5, (3, 16))
-    attention_mask = torch.ones_like(input_ids)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT"] * 3)
 
-    logits = predict_logits(model, input_ids, attention_mask)
+    logits = predict_logits(model, encoded["input_ids"], encoded["attention_mask"])
 
     assert logits.shape == (3, 2)
     assert logits.device.type == "cpu"
     assert model.training is True
 
 
-def test_extract_features_returns_pooled_cpu_features_without_changing_mode() -> None:
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_extract_features_returns_pooled_cpu_features_without_changing_mode(
+    real_model: nn.Module, real_tokenizer: object
+) -> None:
+    model = real_model
     model.train()
-    input_ids = torch.randint(1, 5, (3, 16))
-    attention_mask = torch.ones_like(input_ids)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT"] * 3)
 
-    features = extract_features(model, input_ids, attention_mask)
-    again = extract_features(model, input_ids, attention_mask)
+    features = extract_features(model, encoded["input_ids"], encoded["attention_mask"])
+    again = extract_features(model, encoded["input_ids"], encoded["attention_mask"])
 
-    assert features.shape == (3, 16)
+    assert features.shape == (3, model.config.hidden_size)
     assert features.device.type == "cpu"
     assert torch.equal(features, again)
     assert model.training is True
     with pytest.raises(ValueError, match="forma"):
-        extract_features(model, torch.zeros(3, dtype=torch.long), attention_mask)
+        extract_features(
+            model,
+            torch.zeros(3, dtype=torch.long),
+            encoded["attention_mask"],
+        )
 
 
 def test_extract_features_supports_tuple_base_outputs() -> None:
@@ -138,9 +142,11 @@ def test_extract_features_supports_tuple_base_outputs() -> None:
     assert torch.equal(features, torch.full((2, 4), 7.0))
 
 
-def test_evaluate_returns_metrics(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path, n_guides=20)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_evaluate_returns_metrics(
+    tmp_path: Path, real_model: nn.Module, real_tokenizer: object
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, tokenizer=real_tokenizer)
+    model = real_model
 
     result = evaluate(model, loaders["val"])
 
@@ -158,16 +164,18 @@ def test_evaluate_returns_metrics(tmp_path: Path) -> None:
     }
 
 
-def test_evaluate_rejects_single_class_split() -> None:
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_evaluate_rejects_single_class_split(real_model: nn.Module, real_tokenizer: object) -> None:
+    model = real_model
 
     with pytest.raises(ValueError, match="una sola clase"):
-        evaluate(model, _constant_loader(label=0))
+        evaluate(model, _constant_loader(real_tokenizer, label=0))
 
 
-def test_finetune_c0_one_epoch_saves_checkpoint_and_run_artifacts(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_one_epoch_saves_checkpoint_and_run_artifacts(
+    tmp_path: Path, real_model: nn.Module, real_tokenizer: object, model_config: ModelConfig
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(tmp_path)
 
     run_directory = finetune_c0(
@@ -206,7 +214,7 @@ def test_finetune_c0_one_epoch_saves_checkpoint_and_run_artifacts(tmp_path: Path
     assert manifest["schema_version"] == 1
     assert manifest["seed"] == cfg.seed
     assert manifest["data"] == {"splits_manifest": "sha256:abc"}
-    assert manifest["model_id"] == "mock-dnabert"
+    assert manifest["model_id"] == model_config.model_id
     assert manifest["weights"]["path"] == str(checkpoint_dir)
     assert len(manifest["weights"]["sha256"]) == 64
     assert manifest["environment"]["git_sha"]
@@ -215,9 +223,11 @@ def test_finetune_c0_one_epoch_saves_checkpoint_and_run_artifacts(tmp_path: Path
     assert (run_directory / "resolved_config.yaml").exists()
 
 
-def test_finetune_c0_is_write_once_and_honours_overwrite(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_is_write_once_and_honours_overwrite(
+    tmp_path: Path, real_model: nn.Module, real_tokenizer: object
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(tmp_path)
 
     finetune_c0(model, loaders["train"], loaders["val"], cfg)
@@ -235,9 +245,11 @@ def test_finetune_c0_is_write_once_and_honours_overwrite(tmp_path: Path) -> None
     assert (tmp_path / "results" / "runs" / "run-1" / "run_manifest.json").exists()
 
 
-def test_early_stopping_stops_when_val_auc_does_not_improve(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_early_stopping_stops_when_val_auc_does_not_improve(
+    tmp_path: Path, real_model: nn.Module, real_tokenizer: object
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(tmp_path, exp_id="early-stop", epochs=10, patience=1, lr=0.0)
 
     run_directory = finetune_c0(model, loaders["train"], loaders["val"], cfg)
@@ -247,9 +259,14 @@ def test_early_stopping_stops_when_val_auc_does_not_improve(tmp_path: Path) -> N
     assert history["stopped_early"] is True
 
 
-def test_finetune_c0_adversarial_training_uses_the_token_space(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_adversarial_training_uses_the_token_space(
+    tmp_path: Path,
+    real_model: nn.Module,
+    real_tokenizer: object,
+    real_token_space,
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(tmp_path, exp_id="adv-1", adversarial=True, adv_epsilon=0.01)
 
     run_directory = finetune_c0(
@@ -258,7 +275,7 @@ def test_finetune_c0_adversarial_training_uses_the_token_space(tmp_path: Path) -
         loaders["val"],
         cfg,
         test_loader=loaders["test"],
-        token_space=ACGTTokenSpace(),
+        token_space=real_token_space,
     )
 
     manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
@@ -268,18 +285,25 @@ def test_finetune_c0_adversarial_training_uses_the_token_space(tmp_path: Path) -
     assert manifest["training"]["adv_iterations"] == 1
 
 
-def test_finetune_c0_requires_a_token_space_for_adversarial(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_requires_a_token_space_for_adversarial(
+    tmp_path: Path, real_model: nn.Module, real_tokenizer: object
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(tmp_path, exp_id="adv-2", adversarial=True)
 
     with pytest.raises(ValueError, match="token_space"):
         finetune_c0(model, loaders["train"], loaders["val"], cfg, test_loader=loaders["test"])
 
 
-def test_finetune_c0_freelb_training_averages_its_trajectory(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_freelb_training_averages_its_trajectory(
+    tmp_path: Path,
+    real_model: nn.Module,
+    real_tokenizer: object,
+    real_token_space,
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(
         tmp_path,
         exp_id="freelb-1",
@@ -294,7 +318,7 @@ def test_finetune_c0_freelb_training_averages_its_trajectory(tmp_path: Path) -> 
         loaders["val"],
         cfg,
         test_loader=loaders["test"],
-        token_space=ACGTTokenSpace(),
+        token_space=real_token_space,
     )
 
     manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
@@ -304,9 +328,14 @@ def test_finetune_c0_freelb_training_averages_its_trajectory(tmp_path: Path) -> 
     assert manifest["training"]["adv_iterations"] == 1
 
 
-def test_finetune_c0_adfar_records_the_scatter_weight(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_adfar_records_the_scatter_weight(
+    tmp_path: Path,
+    real_model: nn.Module,
+    real_tokenizer: object,
+    real_token_space,
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(
         tmp_path,
         exp_id="adfar-1",
@@ -322,7 +351,7 @@ def test_finetune_c0_adfar_records_the_scatter_weight(tmp_path: Path) -> None:
         loaders["val"],
         cfg,
         test_loader=loaders["test"],
-        token_space=ACGTTokenSpace(),
+        token_space=real_token_space,
     )
 
     manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
@@ -331,9 +360,14 @@ def test_finetune_c0_adfar_records_the_scatter_weight(tmp_path: Path) -> None:
     assert manifest["training"]["adv_iterations"] == 2
 
 
-def test_finetune_c0_robust_sam_trains_and_records(tmp_path: Path) -> None:
-    loaders = make_loaders(tmp_path)
-    model = build_c0(ModelConfig(use_mock=True, num_labels=2))
+def test_finetune_c0_robust_sam_trains_and_records(
+    tmp_path: Path,
+    real_model: nn.Module,
+    real_tokenizer: object,
+    real_token_space,
+) -> None:
+    loaders = make_loaders(tmp_path, n_guides=20, records_per_guide=2, tokenizer=real_tokenizer)
+    model = real_model
     cfg = _train_config(
         tmp_path,
         exp_id="sam-1",
@@ -348,7 +382,7 @@ def test_finetune_c0_robust_sam_trains_and_records(tmp_path: Path) -> None:
         loaders["val"],
         cfg,
         test_loader=loaders["test"],
-        token_space=ACGTTokenSpace(),
+        token_space=real_token_space,
     )
 
     manifest = json.loads((run_directory / "run_manifest.json").read_text(encoding="utf-8"))
