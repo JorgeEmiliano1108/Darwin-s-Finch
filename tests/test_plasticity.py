@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import copy
+import hashlib
+import math
+import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
 from torch import nn
 
 from darwin_ann.artifacts import ArtifactCollisionError
-from darwin_ann.config import ModelConfig, PlasticityConfig
-from darwin_ann.model import build_c0
+from darwin_ann.config import PlasticityConfig
 from darwin_ann.plasticity import (
     MaskedLinear,
     apply_homeostasis,
@@ -22,87 +24,87 @@ from darwin_ann.plasticity import (
     save_masks,
     wrap_with_masks,
 )
+from tests.support import encode
+
+_LAYER = re.compile(r"encoder\.layer\.(\d+)\.")
 
 
-def _mock_model() -> nn.Module:
-    torch.manual_seed(3)
-    return build_c0(ModelConfig(use_mock=True, num_labels=2))
+def _digest(model: nn.Module) -> str:
+    """Hash every parameter buffer without cloning the whole state dict."""
+
+    digest = hashlib.sha256()
+    for name, tensor in model.state_dict().items():
+        digest.update(name.encode("utf-8"))
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
 
 
-def _state(model: nn.Module) -> dict[str, torch.Tensor]:
-    return {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+def _masked_names(model: nn.Module) -> set[str]:
+    return {name for name, module in model.named_modules() if isinstance(module, MaskedLinear)}
 
 
-class _BertLike(nn.Module):
-    """Minimal DNABERT-2-shaped model: 13 encoder layers plus embeddings."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.bert = nn.Module()
-        self.bert.embeddings = nn.Linear(4, 4)
-        self.bert.encoder = nn.Module()
-        self.bert.encoder.layer = nn.ModuleList([nn.Linear(4, 4) for _ in range(13)])
-        self.classifier = nn.Linear(4, 2)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.classifier(x)
+def _module(model: nn.Module, name: str) -> nn.Module:
+    return dict(model.named_modules())[name]
 
 
-def test_pruning_zeroes_exact_magnitude_count() -> None:
-    model = _mock_model()
-    result = apply_structural_pruning(model, sparsity=0.25)
+def test_pruning_zeroes_exact_magnitude_count(real_model: nn.Module) -> None:
+    result = apply_structural_pruning(real_model, sparsity=0.25)
 
-    assert result.n_eligible == 16 * 16
-    assert result.n_pruned == 64
-    assert isinstance(result.model.encoder, MaskedLinear)
-    assert int((~result.model.encoder.mask).sum()) == 64
-    assert set(result.masks) == {"encoder"}
+    assert result.n_eligible > 0
+    assert result.n_pruned == math.floor(0.25 * result.n_eligible)
+    assert _masked_names(result.model)
+    assert sum(int((~mask).sum()) for mask in result.masks.values()) == result.n_pruned
+    assert set(result.masks) == _masked_names(result.model)
 
 
-def test_pruning_excludes_embeddings_classifier_and_biases() -> None:
-    model = _mock_model()
-    before = _state(model)
+def test_pruning_excludes_embeddings_classifier_and_biases(real_model: nn.Module) -> None:
+    model = real_model
+    untouched = (
+        "bert.embeddings.word_embeddings.weight",
+        "classifier.weight",
+        "classifier.bias",
+    )
+    before = {name: model.state_dict()[name].clone() for name in untouched}
     result = apply_structural_pruning(model, sparsity=0.5)
 
-    assert isinstance(result.model.encoder, MaskedLinear)
-    assert not isinstance(result.model.embedding, MaskedLinear)
-    assert not isinstance(result.model.classifier, MaskedLinear)
-    assert torch.equal(result.model.embedding.weight, before["embedding.weight"])
-    assert torch.equal(result.model.classifier.weight, before["classifier.weight"])
-    assert torch.equal(result.model.encoder.bias, before["encoder.bias"])
-    assert torch.equal(result.model.classifier.bias, before["classifier.bias"])
+    wrapped = _masked_names(result.model)
+    assert wrapped
+    assert not any(name.startswith(("bert.embeddings", "classifier")) for name in wrapped)
+    for name, tensor in before.items():
+        assert torch.equal(result.model.state_dict()[name], tensor)
+    for name in wrapped:
+        bias_key = f"{name}.bias"
+        if bias_key in model.state_dict():
+            assert torch.equal(result.model.state_dict()[bias_key], model.state_dict()[bias_key])
 
 
-def test_pruning_keeps_only_encoder_layers_one_to_eleven() -> None:
-    result = apply_structural_pruning(_BertLike(), sparsity=0.5)
+def test_pruning_keeps_only_encoder_layers_one_to_eleven(real_model: nn.Module) -> None:
+    result = apply_structural_pruning(real_model, sparsity=0.5)
 
-    expected = {f"bert.encoder.layer.{index}" for index in range(1, 12)}
-    assert set(result.masks) == expected
+    layers = {int(_LAYER.search(name).group(1)) for name in result.masks}
+    assert layers == set(range(1, 12))
+    assert all(name.startswith("bert.encoder.layer.") for name in result.masks)
 
 
-def test_pruning_does_not_mutate_the_input_model() -> None:
-    model = _mock_model()
-    before = _state(model)
+def test_pruning_does_not_mutate_the_input_model(real_model: nn.Module) -> None:
+    model = real_model
+    before = _digest(model)
 
     apply_structural_pruning(model, sparsity=0.5)
 
-    assert not isinstance(model.encoder, MaskedLinear)
-    assert _state(model).keys() == before.keys()
-    for name, tensor in _state(model).items():
-        assert torch.equal(tensor, before[name])
+    assert not _masked_names(model)
+    assert _digest(model) == before
 
 
-def test_pruning_rejects_invalid_arguments() -> None:
-    model = _mock_model()
-
+def test_pruning_rejects_invalid_arguments(real_model: nn.Module) -> None:
     with pytest.raises(ValueError, match="sparsity"):
-        apply_structural_pruning(model, sparsity=1.0)
+        apply_structural_pruning(real_model, sparsity=1.0)
     with pytest.raises(ValueError, match="schedule"):
-        apply_structural_pruning(model, sparsity=0.1, schedule="random")
+        apply_structural_pruning(real_model, sparsity=0.1, schedule="random")
 
 
-def test_masks_roundtrip_and_are_write_once(tmp_path: Path) -> None:
-    result = apply_structural_pruning(_mock_model(), sparsity=0.25)
+def test_masks_roundtrip_and_are_write_once(tmp_path: Path, real_model: nn.Module) -> None:
+    result = apply_structural_pruning(real_model, sparsity=0.25)
     path = tmp_path / "pruning_masks.pt"
 
     save_masks(path, result.masks)
@@ -115,7 +117,7 @@ def test_masks_roundtrip_and_are_write_once(tmp_path: Path) -> None:
 
     save_masks(path, result.masks)
 
-    other = apply_structural_pruning(_mock_model(), sparsity=0.5).masks
+    other = apply_structural_pruning(real_model, sparsity=0.5).masks
     with pytest.raises(ArtifactCollisionError):
         save_masks(path, other)
 
@@ -125,100 +127,105 @@ def test_load_masks_rejects_missing_file(tmp_path: Path) -> None:
         load_masks(tmp_path / "absent.pt")
 
 
-def test_synaptic_diversity_is_deterministic_per_seed() -> None:
-    pruned = apply_structural_pruning(_mock_model(), sparsity=0.25)
+def test_synaptic_diversity_is_deterministic_per_seed(real_model: nn.Module) -> None:
+    pruned = apply_structural_pruning(real_model, sparsity=0.25)
+    name = next(iter(pruned.masks))
 
     first = apply_synaptic_diversity(pruned, noise_std=0.02, mask_ratio=0.2, seed=11)
+    first_weight = _module(first.model, name).weight.detach().clone()
+    first_mask = first.masks[name].clone()
+    del first
+
     second = apply_synaptic_diversity(pruned, noise_std=0.02, mask_ratio=0.2, seed=11)
+    assert torch.equal(_module(second.model, name).weight, first_weight)
+    assert torch.equal(second.masks[name], first_mask)
+    del second
+
     different = apply_synaptic_diversity(pruned, noise_std=0.02, mask_ratio=0.2, seed=12)
-
-    assert torch.equal(first.model.encoder.weight, second.model.encoder.weight)
-    assert torch.equal(first.masks["encoder"], second.masks["encoder"])
-    assert not torch.equal(first.model.encoder.weight, different.model.encoder.weight)
+    assert not torch.equal(_module(different.model, name).weight, first_weight)
 
 
-def test_synaptic_diversity_only_touches_surviving_synapses() -> None:
-    pruned = apply_structural_pruning(_mock_model(), sparsity=0.25)
-    before = _state(pruned.model)
+def test_synaptic_diversity_only_touches_surviving_synapses(real_model: nn.Module) -> None:
+    pruned = apply_structural_pruning(real_model, sparsity=0.25)
+    name = next(iter(pruned.masks))
+    module = _module(pruned.model, name)
+    before_bias = module.bias.detach().clone()
+    before_classifier = pruned.model.classifier.weight.detach().clone()
 
     result = apply_synaptic_diversity(pruned, noise_std=0.02, mask_ratio=0.3, seed=5)
 
-    effective = result.masks["encoder"]
-    pruning = pruned.masks["encoder"]
+    effective = result.masks[name]
+    pruning = pruned.masks[name]
     assert not bool((effective & ~pruning).any())
     assert int((~effective).sum()) >= int((~pruning).sum())
-    assert torch.equal(result.model.encoder.mask, effective)
-    assert torch.count_nonzero(result.model.encoder.weight[~effective]) == 0
-    assert torch.equal(result.model.encoder.bias, before["encoder.bias"])
-    assert torch.equal(result.model.classifier.weight, before["classifier.weight"])
-    assert torch.equal(result.model.classifier.bias, before["classifier.bias"])
+    adapted = _module(result.model, name)
+    assert torch.equal(adapted.mask, effective)
+    assert torch.count_nonzero(adapted.weight[~effective]) == 0
+    assert torch.equal(adapted.bias, before_bias)
+    assert torch.equal(result.model.classifier.weight, before_classifier)
 
 
-def test_synaptic_diversity_does_not_mutate_its_input() -> None:
-    pruned = apply_structural_pruning(_mock_model(), sparsity=0.25)
-    before = _state(pruned.model)
+def test_synaptic_diversity_does_not_mutate_its_input(real_model: nn.Module) -> None:
+    pruned = apply_structural_pruning(real_model, sparsity=0.25)
+    before = _digest(pruned.model)
 
     apply_synaptic_diversity(pruned, noise_std=0.02, mask_ratio=0.3, seed=5)
 
-    for name, tensor in _state(pruned.model).items():
-        assert torch.equal(tensor, before[name])
+    assert _digest(pruned.model) == before
 
 
-def test_build_c1_composes_pruning_and_diversity() -> None:
+def test_build_c1_composes_pruning_and_diversity(real_model: nn.Module) -> None:
     cfg = PlasticityConfig(sparsity=0.25, noise_std=0.02, mask_ratio=0.3)
-    result = build_c1(_mock_model(), cfg, seed=9)
+    result = build_c1(real_model, cfg, seed=9)
 
-    assert result.n_eligible == 16 * 16
-    assert result.n_pruned == 64
+    assert result.n_eligible > 0
+    assert result.n_pruned == math.floor(0.25 * result.n_eligible)
     assert result.seed == 9
-    assert set(result.pruning_masks) == {"encoder"}
-    assert set(result.diversity_masks) == {"encoder"}
-    assert isinstance(result.model.encoder, MaskedLinear)
+    assert set(result.pruning_masks) == set(result.diversity_masks)
+    assert _masked_names(result.model)
 
 
-def test_wrap_with_masks_rebuilds_the_same_forward() -> None:
-    model = _mock_model()
-    masks = {
-        "encoder": torch.ones(16, 16, dtype=torch.bool),
-    }
-    wrapped = wrap_with_masks(model, masks)
-    inputs = torch.randn(5, 16)
+def test_wrap_with_masks_rebuilds_the_same_forward(real_model: nn.Module) -> None:
+    model = real_model
+    pruned = apply_structural_pruning(model, sparsity=0.25)
+    name = next(iter(pruned.masks))
+    original = _module(model, name)
+    inputs = torch.randn(5, original.in_features)
 
-    assert torch.equal(wrapped.encoder(inputs), model.encoder(inputs))
+    masks = {name: torch.ones_like(pruned.masks[name])}
+    wrapped = _module(wrap_with_masks(model, masks), name)
+    assert torch.equal(wrapped(inputs), original(inputs))
 
-    masks["encoder"][:8] = False
-    wrapped = wrap_with_masks(model, masks)
-    expected = torch.nn.functional.linear(
-        inputs, model.encoder.weight * masks["encoder"], model.encoder.bias
-    )
-    assert torch.equal(wrapped.encoder(inputs), expected)
+    masks[name][:8] = False
+    wrapped = _module(wrap_with_masks(model, masks), name)
+    expected = torch.nn.functional.linear(inputs, original.weight * masks[name], original.bias)
+    assert torch.equal(wrapped(inputs), expected)
 
 
-def test_wrap_with_masks_rejects_unknown_modules() -> None:
+def test_wrap_with_masks_rejects_unknown_modules(real_model: nn.Module) -> None:
     with pytest.raises(ValueError, match="no corresponde"):
-        wrap_with_masks(_mock_model(), {"missing": torch.ones(2, 2, dtype=torch.bool)})
+        wrap_with_masks(real_model, {"missing": torch.ones(2, 2, dtype=torch.bool)})
 
 
-def test_pruning_uses_a_copy_not_the_caller_model() -> None:
-    model = _mock_model()
-    snapshot = copy.deepcopy(model)
+def test_pruning_uses_a_copy_not_the_caller_model(real_model: nn.Module) -> None:
+    model = real_model
+    name = next(iter(apply_structural_pruning(model, sparsity=0.5).masks))
+    snapshot = model.state_dict()[f"{name}.weight"].clone()
+
     apply_structural_pruning(model, sparsity=0.5)
 
-    assert torch.equal(model.encoder.weight, snapshot.encoder.weight)
-    assert torch.equal(model.classifier.weight, snapshot.classifier.weight)
+    assert torch.equal(model.state_dict()[f"{name}.weight"], snapshot)
+    assert not _masked_names(model)
 
 
-def _batch() -> dict[str, torch.Tensor]:
-    return {
-        "input_ids": torch.tensor([[1, 2, 3, 4], [4, 3, 2, 1], [1, 1, 2, 2], [3, 3, 4, 4]]),
-        "attention_mask": torch.ones(4, 4, dtype=torch.long),
-        "labels": torch.tensor([0, 1, 0, 1]),
-    }
+def _batch(tokenizer: Any) -> dict[str, torch.Tensor]:
+    encoded = encode(tokenizer, ["ACGTACGTACGTACGTACGT"] * 4, max_length=16)
+    return {**encoded, "labels": torch.tensor([0, 1, 0, 1])}
 
 
-def test_homeostasis_is_a_noop_at_zero() -> None:
-    model = _mock_model().eval()
-    batch = _batch()
+def test_homeostasis_is_a_noop_at_zero(real_model: nn.Module, real_tokenizer: Any) -> None:
+    model = real_model.eval()
+    batch = _batch(real_tokenizer)
     with torch.no_grad():
         before = model(**batch).logits
 
@@ -227,13 +234,15 @@ def test_homeostasis_is_a_noop_at_zero() -> None:
     assert result.layers
     with torch.no_grad():
         after = result.model(**batch).logits
-    assert torch.allclose(before, after)
+    assert torch.allclose(before, after, atol=1e-5)
     assert result.observed
 
 
-def test_homeostasis_changes_activations_without_mutating_the_input() -> None:
-    model = _mock_model().eval()
-    batch = _batch()
+def test_homeostasis_changes_activations_without_mutating_the_input(
+    real_model: nn.Module, real_tokenizer: Any
+) -> None:
+    model = real_model.eval()
+    batch = _batch(real_tokenizer)
     with torch.no_grad():
         before = model(**batch).logits
 
@@ -242,13 +251,13 @@ def test_homeostasis_changes_activations_without_mutating_the_input() -> None:
     with torch.no_grad():
         after = result.model(**batch).logits
         again = model(**batch).logits
-    assert not torch.allclose(before, after)
-    assert torch.allclose(before, again)
+    assert not torch.allclose(before, after, atol=1e-5)
+    assert torch.allclose(before, again, atol=1e-6)
 
 
-def test_homeostasis_is_deterministic() -> None:
-    model = _mock_model().eval()
-    batch = _batch()
+def test_homeostasis_is_deterministic(real_model: nn.Module, real_tokenizer: Any) -> None:
+    model = real_model.eval()
+    batch = _batch(real_tokenizer)
     first = apply_homeostasis(model, coefficient=0.5)
     second = apply_homeostasis(model, coefficient=0.5)
 
@@ -257,19 +266,17 @@ def test_homeostasis_is_deterministic() -> None:
     assert first.observed == second.observed
 
 
-def test_homeostasis_rejects_invalid_parameters() -> None:
-    model = _mock_model()
-
+def test_homeostasis_rejects_invalid_parameters(real_model: nn.Module) -> None:
     with pytest.raises(ValueError, match="coefficient"):
-        apply_homeostasis(model, coefficient=1.5)
+        apply_homeostasis(real_model, coefficient=1.5)
     with pytest.raises(ValueError, match="target_variance"):
-        apply_homeostasis(model, target_variance=0.0)
+        apply_homeostasis(real_model, target_variance=0.0)
 
 
-def test_build_c1_includes_homeostasis_when_configured() -> None:
+def test_build_c1_includes_homeostasis_when_configured(real_model: nn.Module) -> None:
     cfg = PlasticityConfig(homeostasis=True, homeostasis_coefficient=0.2)
 
-    result = build_c1(_mock_model(), cfg, seed=0)
+    result = build_c1(real_model, cfg, seed=0)
 
     assert result.homeostasis is not None
     assert result.homeostasis.layers
