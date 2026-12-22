@@ -17,6 +17,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import pytest
+import torch
 
 from darwin_ann.config import ModelConfig
 from darwin_ann.model import build_c0
@@ -50,8 +51,13 @@ def real_token_space(real_tokenizer, model_config: ModelConfig):
 
 @pytest.fixture
 def real_model(model_config: ModelConfig):
-    """A fresh real C0 classifier in evaluation mode."""
+    """A fresh real C0 classifier in evaluation mode.
 
+    The classifier head is newly initialized on every build, so the seed is
+    fixed here to keep per-test predictions reproducible.
+    """
+
+    torch.manual_seed(0)
     model = build_c0(model_config)
     model.eval()
     return model

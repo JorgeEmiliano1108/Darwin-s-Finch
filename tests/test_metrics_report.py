@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -19,11 +20,11 @@ from darwin_ann.metrics_report import (
     metric_id,
     write_metrics_records,
 )
-from darwin_ann.model import build_c0
 from darwin_ann.plasticity import build_c1, save_masks
 from darwin_ann.runs import build_run_manifest, sha256_path, write_run_manifest
-from darwin_ann.tokenization import CharTokenizer, token_space_for
+from darwin_ann.tokenization import TokenSpace
 from darwin_ann.training import save_checkpoint
+from tests.support import encode
 
 SEQUENCES = (
     "ACGTACGTACGTACGTACGTACGT",
@@ -31,8 +32,8 @@ SEQUENCES = (
 )
 
 
-def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
-    encodings = tokenizer(list(SEQUENCES), max_length=max_length, padding="max_length")
+def _loader(tokenizer: Any, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
+    encodings = encode(tokenizer, list(SEQUENCES), max_length=max_length)
     return [
         {
             "input_ids": encodings["input_ids"],
@@ -53,19 +54,19 @@ def _train_config(tmp_path: Path, weights_dir: Path, exp_id: str) -> TrainConfig
     )
 
 
-def _c0_fixture(tmp_path: Path):
-    tokenizer = CharTokenizer()
+def _c0_fixture(
+    tmp_path: Path, model, tokenizer, token_space: TokenSpace, model_config: ModelConfig
+):
     torch.manual_seed(0)
-    model = build_c0(ModelConfig(use_mock=True))
     weights_path = tmp_path / "models" / "c0" / "EXP-C0"
     save_checkpoint(model, weights_path, _train_config(tmp_path, weights_path.parent, "EXP-C0"))
 
     model_hash = sha256_path(weights_path)
     manifest = build_run_manifest(
         exp_id="EXP-C0",
-        model_id="mock-dnabert",
+        model_id=model_config.model_id,
         seed=42,
-        config={"model": asdict(ModelConfig(use_mock=True)), "training": {"device": "cpu"}},
+        config={"model": asdict(model_config), "training": {"device": "cpu"}},
         data={"split_sha256": {"test": "split-hash"}},
         weights_path=weights_path,
     )
@@ -76,7 +77,7 @@ def _c0_fixture(tmp_path: Path):
     results_dir = tmp_path / "results" / "adversarial"
     context = AttackContext(
         model=model,
-        token_space=token_space_for(tokenizer),
+        token_space=token_space,
         model_hash=model_hash,
         split_hash="split-hash",
         max_length=30,
@@ -103,7 +104,7 @@ def _c0_fixture(tmp_path: Path):
     return manifest_path, attack_manifest, weights_path, model, model_hash
 
 
-def _c1_run(tmp_path: Path, model, c0_hash: str):
+def _c1_run(tmp_path: Path, model, c0_hash: str, model_config: ModelConfig):
     plasticity = PlasticityConfig(
         sparsity=0.25,
         noise_std=0.02,
@@ -128,10 +129,10 @@ def _c1_run(tmp_path: Path, model, c0_hash: str):
 
     manifest = build_run_manifest(
         exp_id="EXP-C1",
-        model_id="mock-dnabert",
+        model_id=model_config.model_id,
         seed=42,
         config={
-            "model": asdict(ModelConfig(use_mock=True)),
+            "model": asdict(model_config),
             "training": {"device": "cpu", "source_exp_id": "EXP-C0"},
             "plasticity": asdict(plasticity),
         },
@@ -144,8 +145,12 @@ def _c1_run(tmp_path: Path, model, c0_hash: str):
     return write_run_manifest(run_path, manifest)
 
 
-def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_metrics_records_cover_clean_and_each_attack(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
 
     records = build_metrics_records(manifest_path, attack_path)
 
@@ -169,8 +174,12 @@ def test_metrics_records_cover_clean_and_each_attack(tmp_path: Path) -> None:
     assert records[0]["sanity_passed"] is (records[0]["sanity_margin"] >= 0)
 
 
-def test_metrics_records_report_positive_breakdown_and_auprc(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_metrics_records_report_positive_breakdown_and_auprc(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
 
     records = build_metrics_records(manifest_path, attack_path)
 
@@ -187,8 +196,12 @@ def test_metrics_records_report_positive_breakdown_and_auprc(tmp_path: Path) -> 
     assert records[0]["adv_auprc"] == records[0]["clean_auprc"]
 
 
-def test_metrics_records_report_attack_coverage(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_metrics_records_report_attack_coverage(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
 
     records = build_metrics_records(manifest_path, attack_path)
 
@@ -202,13 +215,16 @@ def test_metrics_records_report_attack_coverage(tmp_path: Path) -> None:
     )
 
 
-def test_two_attack_manifests_share_the_clean_metrics_row(tmp_path: Path) -> None:
-    manifest_path, first_attack_path, _, model, model_hash = _c0_fixture(tmp_path)
-    tokenizer = CharTokenizer()
+def test_two_attack_manifests_share_the_clean_metrics_row(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, first_attack_path, _, model, model_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     results_dir = tmp_path / "results" / "adversarial"
     context = AttackContext(
         model=model,
-        token_space=token_space_for(tokenizer),
+        token_space=real_token_space,
         model_hash=model_hash,
         split_hash="split-hash",
         max_length=30,
@@ -217,7 +233,7 @@ def test_two_attack_manifests_share_the_clean_metrics_row(tmp_path: Path) -> Non
         results_dir=results_dir,
     )
     attack = run_attack(
-        _loader(tokenizer),
+        _loader(real_tokenizer),
         context,
         attack="fgsm",
         epsilon=0.05,
@@ -245,8 +261,12 @@ def test_two_attack_manifests_share_the_clean_metrics_row(tmp_path: Path) -> Non
     assert (tmp_path / "metrics" / f"{metric_id('EXP-C0', 'fgsm', 0.05, 1)}.json").exists()
 
 
-def test_metrics_files_are_write_once_and_idempotent(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_metrics_files_are_write_once_and_idempotent(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     records = build_metrics_records(manifest_path, attack_path)
 
     first = write_metrics_records(records, tmp_path / "metrics")
@@ -258,8 +278,12 @@ def test_metrics_files_are_write_once_and_idempotent(tmp_path: Path) -> None:
     assert payload["schema_version"] == 1
 
 
-def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
-    manifest_path, attack_path, weights_path, _, _ = _c0_fixture(tmp_path)
+def test_stale_weights_do_not_publish_asr_or_delta(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, weights_path, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     (weights_path / "stale.txt").write_text("changed", encoding="utf-8")
 
     records = build_metrics_records(manifest_path, attack_path)
@@ -273,11 +297,15 @@ def test_stale_weights_do_not_publish_asr_or_delta(tmp_path: Path) -> None:
     assert "weights_changed" in records[0]["reason"]
 
 
-def test_adapted_metrics_use_a_reference_loader(tmp_path: Path) -> None:
+def test_adapted_metrics_use_a_reference_loader(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
     from tests.support import make_loaders
 
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
-    reference_loader = make_loaders(tmp_path / "reference")["val"]
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    reference_loader = make_loaders(tmp_path / "reference", tokenizer=real_tokenizer)["val"]
 
     records = build_adapted_metrics_records(
         manifest_path, attack_path, reference_loader=reference_loader
@@ -293,9 +321,13 @@ def test_adapted_metrics_use_a_reference_loader(tmp_path: Path) -> None:
     assert records[1]["adaptation"]["ood_quantile"] == 0.95
 
 
-def test_ensemble_metrics_combine_member_runs(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
-    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+def test_ensemble_metrics_combine_member_runs(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash, model_config)
 
     records = build_ensemble_metrics_records([manifest_path, c1_manifest], attack_path)
 
@@ -313,9 +345,13 @@ def test_ensemble_metrics_combine_member_runs(tmp_path: Path) -> None:
     assert records[1]["uncertainty"]["unit"] == "group"
 
 
-def test_ensemble_metrics_reject_a_tampered_member(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
-    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+def test_ensemble_metrics_reject_a_tampered_member(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, c0_model, c0_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash, model_config)
     (tmp_path / "models" / "c1" / "EXP-C1" / "stale.txt").write_text("changed", encoding="utf-8")
 
     records = build_ensemble_metrics_records([manifest_path, c1_manifest], attack_path)
@@ -325,15 +361,23 @@ def test_ensemble_metrics_reject_a_tampered_member(tmp_path: Path) -> None:
     assert "weights_changed" in records[0]["reason"]
 
 
-def test_ensemble_metrics_requires_two_members(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_ensemble_metrics_requires_two_members(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
 
     with pytest.raises(ValueError, match="al menos dos"):
         build_ensemble_metrics_records([manifest_path], attack_path)
 
 
-def test_attack_generator_mismatch_does_not_publish_metrics(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_attack_generator_mismatch_does_not_publish_metrics(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     payload = json.loads(attack_path.read_text(encoding="utf-8"))
     payload["model_hash"] = "a" * 64
     attack_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -344,9 +388,13 @@ def test_attack_generator_mismatch_does_not_publish_metrics(tmp_path: Path) -> N
     assert "attack_generator_mismatch" in records[0]["reason"]
 
 
-def test_c1_metrics_use_the_c0_attack_generator(tmp_path: Path) -> None:
-    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
-    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+def test_c1_metrics_use_the_c0_attack_generator(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash, model_config)
 
     records = build_metrics_records(c1_manifest, attack_path)
 
@@ -356,8 +404,12 @@ def test_c1_metrics_use_the_c0_attack_generator(tmp_path: Path) -> None:
     assert records[1]["asr"] is not None
 
 
-def test_attack_manifest_must_reference_the_run(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_attack_manifest_must_reference_the_run(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     payload = json.loads(attack_path.read_text(encoding="utf-8"))
     payload["source_exp_id"] = "EXP-OTHER"
     attack_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -368,8 +420,12 @@ def test_attack_manifest_must_reference_the_run(tmp_path: Path) -> None:
     assert "attack_source_mismatch" in records[0]["reason"]
 
 
-def test_attack_manifest_must_use_the_run_split(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_attack_manifest_must_use_the_run_split(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     payload = json.loads(attack_path.read_text(encoding="utf-8"))
     payload["split_hash"] = "another-split"
     attack_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -380,8 +436,12 @@ def test_attack_manifest_must_use_the_run_split(tmp_path: Path) -> None:
     assert "attack_split_mismatch" in records[0]["reason"]
 
 
-def test_run_manifest_must_declare_its_test_split(tmp_path: Path) -> None:
-    manifest_path, attack_path, _, _, _ = _c0_fixture(tmp_path)
+def test_run_manifest_must_declare_its_test_split(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    manifest_path, attack_path, _, _, _ = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     payload.pop("data")
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -398,9 +458,13 @@ def _refresh_weights_hash(manifest_path: Path, weights_path: Path) -> None:
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def test_c1_metrics_reject_a_source_weights_mismatch(tmp_path: Path) -> None:
-    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
-    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+def test_c1_metrics_reject_a_source_weights_mismatch(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash, model_config)
     weights_path = tmp_path / "models" / "c1" / "EXP-C1"
     sidecar = weights_path / "plasticity.json"
     payload = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -414,9 +478,13 @@ def test_c1_metrics_reject_a_source_weights_mismatch(tmp_path: Path) -> None:
     assert "c1_source_weights_mismatch" in records[0]["reason"]
 
 
-def test_c1_metrics_reject_a_missing_sidecar(tmp_path: Path) -> None:
-    _, attack_path, _, c0_model, c0_hash = _c0_fixture(tmp_path)
-    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash)
+def test_c1_metrics_reject_a_missing_sidecar(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space, model_config
+) -> None:
+    _, attack_path, _, c0_model, c0_hash = _c0_fixture(
+        tmp_path, real_model, real_tokenizer, real_token_space, model_config
+    )
+    c1_manifest = _c1_run(tmp_path, c0_model, c0_hash, model_config)
     weights_path = tmp_path / "models" / "c1" / "EXP-C1"
     (weights_path / "plasticity.json").unlink()
     _refresh_weights_hash(c1_manifest, weights_path)
