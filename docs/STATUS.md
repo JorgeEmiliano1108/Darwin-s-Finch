@@ -3,11 +3,12 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-20 (T-706 parcial).
+> Última actualización: 2026-12-21 (suite sobre el checkpoint real, ADR-0025).
 >
-> **Aviso:** las Fases 0–5 están cerradas. El pipeline mock corre de extremo a
-> extremo con los scripts 01→13, la suite rápida es determinista y sin red, y
-> el modelo real DNABERT-2 se cubre con una lane `slow` manual.
+> **Aviso:** las Fases 0–5 están cerradas. El pipeline sintético corre de
+> extremo a extremo con los scripts 01→13 y la suite usa siempre el checkpoint
+> real fijado de DNABERT-2, con datos sintéticos y sin lane separada
+> (ADR-0025).
 >
 > La planificación a nivel código vive en `PLAN.md` (estrategia) y `TASK.md`
 > (backlog ejecutable).
@@ -17,11 +18,11 @@
 | Fase | Alcance | Estado | Criterio de salida |
 |---|---|---|---|
 | 0 | Higiene, Git, docs, gates | **Completada** | Historial de commits, ruff limpio, pytest verde, estado honesto |
-| 1 | C0: Data + Model + config + runs | **Completada** | `c0_mock` corre de extremo a extremo y produce manifiesto verificable |
+| 1 | C0: Data + Model + config + runs | **Completada** | `c0_synthetic` corre de extremo a extremo y produce manifiesto verificable |
 | 2 | Attack (FGSM/PGD) | **Completada** | Ataques cacheados por procedencia sobre C0 |
 | 3 | Plasticity (C1) | **Completada** | C1 con máscaras persistentes, diversidad y evaluación sobre ataques C0 |
 | 4 | Metrics + tracking | **Completada** | ASR/Delta AUC nativos y tabla autogenerada con `--check` |
-| 5 | Integración y CI | **Completada** | Lock con hashes, CI rápido y smoke real `slow` |
+| 5 | Integración y CI | **Completada** | Lock con hashes y CI de la suite completa sobre el checkpoint real |
 
 ## Módulos
 
@@ -31,7 +32,7 @@
 | Reproducibilidad | `src/darwin_ann/reproducibility.py` | Implementado: `set_global_seed`, `seeded_generator`, `seed_worker` |
 | Artefactos | `src/darwin_ann/artifacts.py` | Implementado: `write_once` atómico + hashes |
 | Runs | `src/darwin_ann/runs.py` | Implementado: `RunManifest` en `results/runs/{exp_id}` |
-| Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real + adaptador mock |
+| Tokenización | `src/darwin_ann/tokenization.py` | Implementado: tokenizer real de DNABERT-2 + `HFTokenSpace` |
 | `Data` | `src/darwin_ann/data.py` | Implementado: ingesta, validación con gaps, `plan_splits`/`prepare_splits` y `plan_folds`/`prepare_folds` con grupos por secuencia única de guía (homología y holdout opcionales), negativos por partición, manifiesto v2 validado al cargar, `load_splits`, `build_dataloaders` |
 | `Device` | `src/darwin_ann/device.py` | Implementado: resolución de dispositivo y movimiento de batches |
 | `Evaluation` | `src/darwin_ann/evaluation.py` | Implementado: `EvalResult` y `evaluate` puros; compartidos por `Model` y `Training` sin ciclo de imports |
@@ -100,8 +101,7 @@
 ## Contratos verificados en Fase 2
 
 - `TokenSpace` expone `identity`, `candidate_ids`, `pad_token_id`,
-  `is_special` y `decode`; `ACGTTokenSpace` y `HFTokenSpace` lo implementan
-  (ADR-0010).
+  `is_special` y `decode`; `HFTokenSpace` es el único adaptador (ADR-0010).
 - Solo se sustituyen posiciones con `attention_mask=1` y token candidato; los
   especiales y los gaps nunca cambian.
 - `epsilon` es L0: `k = max(1, floor(epsilon * L_eligible))`, o `0` si
@@ -166,22 +166,17 @@
   `uv.lock` resuelve transitivas y `requirements.lock` se exporta con hashes.
 - `tests/test_packaging.py` falla si el lock pierde hashes o vuelve una
   dependencia muerta.
-- CI ejecuta `ruff check`, `ruff format --check` y `pytest -m "not slow"` con
-  `uv sync --frozen`.
-- El test real de DNABERT-2 está marcado `slow`, entrena un batch, ejecuta
-  FGSM/PGD, construye C1, recarga y calcula métricas. No entra en la suite
-  rápida.
-- `pytest -m slow` se ejecutó en CPU el 2026-11-08 (1 test, 58 s) y el
-  2026-12-19 (1 test, 18.46 s); el 2026-12-20 pasó cuatro veces (37.54 s,
-  38.45 s, 37.77 s y 38.35 s), incluida la aserción del seam de features HF.
-  La ejecución vigente es la del 2026-12-20.
+- CI ejecuta `ruff check`, `ruff format --check` y la suite completa con
+  `uv sync --frozen` y caché de HuggingFace; ya no hay lane `slow` separada
+  (ADR-0025).
+- `tests/test_dnabert2_pipeline.py` entrena un batch real, ejecuta FGSM/PGD,
+  construye C1, recarga y calcula métricas dentro de la suite normal.
 - El modelo real necesita `einops` (lo importa su código remoto) y usa siempre
   la rama de atención PyTorch, no el kernel Triton.
 - `load_c0` reconstruye la arquitectura desde el `model_id` fijado y carga el
   `pytorch_model.bin` local; el checkpoint propio no contiene el código remoto.
-- `pytest` por defecto excluye `slow`; `pytest -m slow` lo activa.
-- `use_mock=False` exige una revisión de 40 caracteres hexadecimales; ramas y
-  etiquetas flotantes se rechazan en `ModelConfig`.
+- `ModelConfig` exige una revisión de 40 caracteres hexadecimales; ramas y
+  etiquetas flotantes se rechazan siempre.
 - `datasets` se eliminó del conjunto directo: no lo usa el pipeline nativo y
   arrastraba 16 transitivas. `fsspec` permanece por `huggingface-hub` y se fijó
   en `2026.9.0`.
@@ -189,7 +184,7 @@
   la auditoría contra `security/audit-allowlist.json` (bloqueante); Dependabot
   cubre `uv` y Actions.
 - `SECURITY.md` documenta el modelo de amenazas y el riesgo aceptado de
-  `transformers` 4.x mientras la lane `slow` siga verde.
+  `transformers` 4.x mientras el pipeline real siga verde.
 
 ## Mantenimiento 2026-12-18
 
@@ -374,29 +369,57 @@ vive en `TASK.md`; aquí no se repite.
   escala tracer y continúan `N/E` para la matriz definitiva (T-701). SAM
   sigue sin medirse.
 
+## Mantenimiento 2026-12-21 (T-707: suite sobre el checkpoint real)
+
+- **Sin dobles de modelo ni tokenizer.** Se eliminan `_MockDNABERT`,
+  `use_mock`, `mock_vocab_size`, `mock_hidden_size`, `CharTokenizer` y
+  `ACGTTokenSpace`; `ModelConfig` exige siempre una revisión fijada de 40 hex y
+  `TokenSpace` tiene un único adaptador, `HFTokenSpace` (ADR-0025, que
+  supersede a ADR-0013).
+- **Fixtures reales.** `tests/conftest.py` comparte `model_config`,
+  `real_tokenizer` y `real_token_space` por sesión; cada prueba construye un
+  modelo nuevo desde la caché (≈0.2 s, sin estado mutable compartido) y
+  `real_model` siembra torch para que la cabeza recién inicializada sea
+  reproducible. Un `gc` automático tras cada prueba evita apilar modelos de
+  117 M parámetros (en C1 el pico bajó de 9.2 GB a 5.4 GB).
+- **Solo CPU por contrato.** `conftest.py` deja `CUDA_VISIBLE_DEVICES` vacío
+  salvo override explícito: la suite debe comportarse como el runner de CI sin
+  GPU y no competir por la GPU local de 6 GB.
+- **Configs sintéticas.** `*_mock.yaml` → `*_synthetic.yaml` con modelo real y
+  `max_length: 32`; ataques y e2e actualizados. `docs/CONTEXT.md` define «dato
+  sintético» como el único doble admitido.
+- **Bugs reales corregidos.** ADFAR hacía `if hidden_states:` sobre un tensor
+  (el código remoto de DNABERT-2 devuelve un tensor, no una tupla); la fila de
+  ataque podía quedar inválida al azar cuando la cabeza sin sembrar no acertaba
+  ningún ejemplo limpio.
+- **Verificación.** Suite completa: **439 pruebas**, cobertura **89.10 %**,
+  10 min 46 s, RSS pico 6.2 GB (16 hilos CPU). Para C1, ejecutar con `TMPDIR`
+  en disco real: los checkpoints de prueba agotan un tmpfs pequeño.
+- CI ejecuta la suite completa con caché de HuggingFace y timeout de 60 min;
+  se retira el workflow `slow` y el marcador homónimo.
+
 ## Verificación
 
 ```bash
 uv sync --frozen --all-groups
-uv run pytest -m "not slow"
+uv run pytest
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest -m slow        # lane manual: DNABERT-2 real
 ```
 
-Pipeline mock de extremo a extremo (sin red):
+Pipeline sintético de extremo a extremo (modelo real desde caché):
 
 ```bash
-uv run python scripts/01_prepare_data.py --config configs/c0_mock.yaml
-uv run python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
-uv run python scripts/03_build_c1.py --config configs/c1_mock.yaml
+uv run python scripts/01_prepare_data.py --config configs/c0_synthetic.yaml
+uv run python scripts/02_finetune_c0.py --config configs/c0_synthetic.yaml
+uv run python scripts/03_build_c1.py --config configs/c1_synthetic.yaml
 uv run python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
 uv run python scripts/05_compute_metrics.py \
-  --run results/runs/EXP-MOCK-001/run_manifest.json \
-  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+  --run results/runs/EXP-SYNTHETIC-001/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM.json
 uv run python scripts/05_compute_metrics.py \
-  --run results/runs/EXP-C1-MOCK/run_manifest.json \
-  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+  --run results/runs/EXP-C1-SYNTHETIC/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM.json
 uv run python scripts/06_update_tracking.py --check
 ```
 

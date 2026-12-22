@@ -15,7 +15,7 @@ reportan `Clean AUC`, `ASR` y `Delta AUC`.
 
 ## Estado
 
-Fases 0–5 completadas: el pipeline mock corre de extremo a extremo y el modelo real se cubre con una lane `slow` manual. El estado detallado, con lo que falta y por qué, vive en [`docs/STATUS.md`](docs/STATUS.md); `ARCHITECTURE.md` es la especificación objetivo y `docs/STATUS.md` la fuente de verdad de lo implementado.
+Fases 0–5 completadas. La suite de pruebas usa siempre el checkpoint real fijado de DNABERT-2 (solo los datos son sintéticos) y el CI ejecuta la suite completa en cada push (ADR-0025). El estado detallado, con lo que falta y por qué, vive en [`docs/STATUS.md`](docs/STATUS.md); `ARCHITECTURE.md` es la especificación objetivo y `docs/STATUS.md` la fuente de verdad de lo implementado.
 
 ## Requisitos
 
@@ -38,20 +38,23 @@ python -m pip install --require-hashes -r requirements.lock
 python -m pip check
 ```
 
-## Uso rápido (mock, sin GPU ni descargas)
+## Uso rápido (datos sintéticos, modelo real)
+
+Requiere el checkpoint de DNABERT-2 en la caché local de HuggingFace (la suite
+lo descarga una vez si hay red). Los datos son sintéticos y deterministas.
 
 ```bash
-uv run python scripts/01_prepare_data.py --config configs/c0_mock.yaml
+uv run python scripts/01_prepare_data.py --config configs/c0_synthetic.yaml
 uv run python scripts/01_prepare_data.py --config configs/c0_dnabert2.yaml --check
-uv run python scripts/02_finetune_c0.py --config configs/c0_mock.yaml
-uv run python scripts/03_build_c1.py --config configs/c1_mock.yaml
+uv run python scripts/02_finetune_c0.py --config configs/c0_synthetic.yaml
+uv run python scripts/03_build_c1.py --config configs/c1_synthetic.yaml
 uv run python scripts/04_run_attacks.py --config configs/attacks/fgsm.yaml
 uv run python scripts/05_compute_metrics.py \
-  --run results/runs/EXP-MOCK-001/run_manifest.json \
-  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+  --run results/runs/EXP-SYNTHETIC-001/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM.json
 uv run python scripts/05_compute_metrics.py \
-  --run results/runs/EXP-C1-MOCK/run_manifest.json \
-  --attacks results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+  --run results/runs/EXP-C1-SYNTHETIC/run_manifest.json \
+  --attacks results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM.json
 uv run python scripts/06_update_tracking.py
 uv run python scripts/06_update_tracking.py --check
 ```
@@ -61,13 +64,13 @@ ataques son write-once: la segunda ejecución reutiliza la caché y reporta
 `from_cache: true`. Los artefactos quedan así:
 
 ```text
-data/splits_mock/{train,val,test}.parquet
-models/c0/EXP-MOCK-001/pytorch_model.bin
-models/c1/EXP-C1-MOCK/{pytorch_model.bin,pruning_masks.pt,diversity_masks.pt,plasticity.json}
+data/splits_synthetic/{train,val,test}.parquet
+models/c0/EXP-SYNTHETIC-001/pytorch_model.bin
+models/c1/EXP-C1-SYNTHETIC/{pytorch_model.bin,pruning_masks.pt,diversity_masks.pt,plasticity.json}
 results/runs/{exp_id}/run_manifest.json
 results/runs/{exp_id}/metrics.json
 results/adversarial/{cache_key}.pt
-results/adversarial/attack_runs/EXP-MOCK-FGSM.json
+results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM.json
 results/metrics/{exp_id}.json
 ```
 
@@ -84,12 +87,13 @@ python scripts/01_prepare_data.py --config configs/c0_dnabert2.yaml
 python scripts/02_finetune_c0.py --config configs/c0_dnabert2.yaml
 ```
 
-Este camino descarga pesos y tokenizer; no está cubierto por la suite rápida.
+Este camino descarga pesos y tokenizer si no están en caché. La suite de
+pruebas usa el mismo checkpoint fijado con datos sintéticos (ADR-0025).
 
 DNABERT-2 se carga con `trust_remote_code=True` y `revision` fija. La atención
 usa siempre la rama PyTorch portable (no el kernel Triton), para que CPU y GPU
 produzcan el mismo comportamiento; `einops` es necesario porque el código remoto
-lo importa al cargar. `use_mock=False` rechaza cualquier revisión que no sea un
+lo importa al cargar. `ModelConfig` rechaza cualquier revisión que no sea un
 commit SHA de 40 caracteres hexadecimales.
 
 ## Estructura
@@ -109,16 +113,14 @@ uv.lock        Resolución reproducible con hashes
 ## Calidad
 
 ```bash
-uv run pytest -m "not slow"
+uv run pytest
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest -m slow        # lane real DNABERT-2, manual
 ```
 
-La suite por defecto es rápida y no descarga modelos. Los tests de integración
-con DNABERT-2 se marcan con `@pytest.mark.slow`. CI ejecuta lint, formato y la
-suite rápida con el lock congelado; el modelo real corre en el workflow manual
-`Slow DNABERT-2`.
+La suite usa siempre el checkpoint fijado de DNABERT-2 (desde la caché local) y
+datos sintéticos; no hay lane separada ni marcador `slow` (ADR-0025). CI ejecuta
+lint, formato y la suite completa con el lock congelado y caché de HuggingFace.
 
 ## Documentación
 

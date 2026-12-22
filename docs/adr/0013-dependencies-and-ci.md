@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (Phase 5).
+Accepted (Phase 5). Superseded by ADR-0025 (the two-lane policy is retired;
+the dependency-pinning decisions remain in force).
 
 ## Context
 

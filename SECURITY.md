@@ -25,12 +25,11 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
 
 ## Modelo real de DNABERT-2
 
-- `use_mock=False` exige una revisión de 40 caracteres hexadecimales
-  (`ModelConfig` lo valida). No se aceptan ramas, etiquetas flotantes ni
-  `revision=None`.
+- `ModelConfig` exige una revisión de 40 caracteres hexadecimales. No se
+  aceptan ramas, etiquetas flotantes ni `revision=None`.
 - La revisión fijada actual es
-  `7bce263b15377fc15361f52cfab88f8b586abda0`; `configs/c0_dnabert2.yaml` y la
-  suite `slow` la usan.
+  `7bce263b15377fc15361f52cfab88f8b586abda0`; `configs/c0_dnabert2.yaml` y toda
+  la suite de pruebas la usan (ADR-0025).
 - `trust_remote_code=True` es necesario para DNABERT-2. La mitigación es fijar
   la revisión y tratar el código remoto como parte auditada del proyecto.
 - La atención usa siempre la rama PyTorch portable, nunca el kernel Triton
@@ -64,8 +63,8 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
   motivo y fecha de revisión.
 - Estado del 2026-12-19: `filelock` se actualizó de 4.2.9 a 4.7.0 y se
   regeneró `requirements.lock`; la auditoría pasó de 41 a **11 avisos**, todos
-  de `transformers` 4.x (documentados abajo). La lane `slow` de DNABERT-2 se
-  re-ejecutó después del cambio y pasó.
+  de `transformers` 4.x (documentados abajo). El pipeline real de DNABERT-2
+  se re-ejecutó después del cambio y pasó.
 - Dependabot propone actualizaciones semanales de Python/uv y de GitHub
   Actions.
 
@@ -76,8 +75,8 @@ están en la rama 5.x (por ejemplo `PYSEC-2026-2288`, `-2289`, `-2290`,
 `-3929`, `-4174` y `PYSEC-2025-217`). Actualizar a 5.x es un cambio mayor que
 puede romper el código remoto de DNABERT-2; se acepta el riesgo mientras el
 pipeline no use las rutas afectadas (`Trainer`, LightGlue, generación
-personalizada, `save_pretrained` con plantillas no confiables) y la lane `slow`
-siga verde. La actualización se hará en una slice dedicada con evidencia del
+personalizada, `save_pretrained` con plantillas no confiables) y el pipeline
+real siga verde. La actualización se hará en una slice dedicada con evidencia del
 modelo real.
 
 `fsspec` se mantiene porque `huggingface-hub` lo requiere; se fijó en

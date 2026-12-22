@@ -5,10 +5,10 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-20**: `449 passed, 1 deselected`,
-> cobertura 89.25 %, `ruff check` y `ruff format --check` limpios, lane `slow`
-> de DNABERT-2 re-ejecutada (1 test, 38.35 s) y auditoría de dependencias con
-> 6 avisos permitidos por la allowlist fechada.
+> Línea base verificada el **2026-12-21**: **439 pruebas**, cobertura
+> **89.10 %**, 10 min 46 s, `ruff check` y `ruff format --check` limpios y
+> auditoría de dependencias con 6 avisos permitidos por la allowlist fechada.
+> Toda la suite usa el checkpoint real de DNABERT-2 (ADR-0025).
 
 ---
 
@@ -42,16 +42,15 @@ se referencia solo como tarea de cierre (T-702b).
 
 | Comprobación | Comando | Resultado real |
 |---|---|---|
-| Suite rápida | `pytest -q -m "not slow"` | **419 pasaron**, 1 deseleccionado |
+| Suite completa | `pytest -q` | **439 pruebas**, sin lane separada |
 | Lint | `ruff check .` | Sin hallazgos |
-| Formato | `ruff format --check .` | 80 archivos ya formateados |
-| Lane real DNABERT-2 | `pytest -m slow` | **1 pasado**, 18.46 s (2026-12-19) |
-| Pipeline e2e mock | `scripts/01`→`02` | Cubierto por `tests/test_end_to_end.py` |
-| Cobertura | `pytest --cov=darwin_ann --cov-fail-under=80` | **89.39 %** total (umbral 80 %) |
-| Evidencia sintética | `results/runs/EXP-MOCK-001/` | AUC 0.380, exactitud 0.400, pérdida 0.700, n=20; sin validez biológica |
+| Formato | `ruff format --check .` | 83 archivos ya formateados |
+| Modelo real | checkpoint fijado en caché HF | Toda la suite usa DNABERT-2 real (ADR-0025) |
+| Pipeline e2e | `scripts/01`→`06` | Cubierto por `tests/test_end_to_end.py` con `configs/c0_synthetic.yaml` |
+| Cobertura | `pytest --cov=darwin_ann --cov-fail-under=80` | **89.10 %** (umbral 80 %) en 10 min 46 s |
 
-Tamaño actual: **10 766** líneas en `src/darwin_ann/`, 33 módulos fuente, 24 ADR
-(`docs/adr/0001`–`0021`), 13 scripts y 32 archivos de test.
+Tamaño actual: **10 766** líneas en `src/darwin_ann/`, 33 módulos fuente, 25 ADR
+(`docs/adr/0001`–`0025`), 13 scripts y 32 archivos de test.
 
 Lo anterior es lo que está **probado**. Todo lo demás en este plan es una
 propuesta.
@@ -70,17 +69,17 @@ Darwin-s-Finch/
 ├── SECURITY.md                modelo de amenazas y riesgos aceptados
 ├── pyproject.toml             pins exactos + ruff + pytest
 ├── requirements.lock          export pip con hashes
-├── configs/                   base, C0/C1 mock y real, ataques FGSM/PGD
+├── configs/                   base, C0/C1 sintéticos y reales, ataques FGSM/PGD
 ├── data/                      (ignorado en git) raw, processed, splits
 ├── models/                    (ignorado) pretrained, c0/{exp_id}, c1/{exp_id}
 ├── results/                   (ignorado) runs, adversarial, metrics
 ├── docs/
 │   ├── STATUS.md              verdad implementada
 │   ├── CONTEXT.md             glosario de dominio
-│   └── adr/                   0001–0022
+│   └── adr/                   0001–0025
 ├── scripts/                   01 datos → 13 análisis (solo orquestación)
 ├── src/darwin_ann/            32 módulos + vendor/GenoArmory
-└── tests/                     411 pruebas rápidas + 1 slow
+└── tests/                     439 pruebas sobre el checkpoint real
 ```
 
 ### 3.2 Capas y grafo de dependencias real
@@ -162,10 +161,10 @@ de verificación fail-closed para runs, ataques y checkpoints C1.
 | Tracking | `test_tracking.py` | 5 |
 | Modelo/entrenamiento | `test_model.py` | 8 |
 | Evaluación C1 | `test_adversarial_eval.py` | 7 |
-| End-to-end mock | `test_end_to_end.py` | 1 |
+| End-to-end | `test_end_to_end.py` | 5 |
 | Empaquetado/lock | `test_packaging.py` | 3 |
 | Vendor | `test_vendor.py` | 1 |
-| DNABERT-2 real | `test_slow_dnabert2.py` | 1 (slow) |
+| Pipeline DNABERT-2 | `test_dnabert2_pipeline.py` | 1 |
 
 ### 3.6 Hallazgos estructurales
 
@@ -191,12 +190,12 @@ falta verificación), **Pendiente** (no existe), **Fuera de alcance** (declarado
 |---|---|---|---|---|
 | 1 | Descripción arquitectónica | ISO/IEC/IEEE 42010:2022; arc42 | `ARCHITECTURE.md` con vistas de módulos, contratos y despliegue, alineado con el código (T-002); sin tabla vista→evidencia | **Parcial** |
 | 2 | Módulos profundos | Ousterhout, *A Philosophy of Software Design*; vocabulario de `skills-main/.../improve-codebase-architecture` | 5 módulos núcleo sin dependencias internas; interfaces pequeñas (`compute_attack_metrics`, `write_once`, `load_c1`); `attack.py` como módulo profundo grande | **Adoptado** con A-02 |
-| 3 | Puertos y adaptadores | Arquitectura hexagonal (Cockburn) | `TokenSpace` con dos adaptadores reales (`ACGTTokenSpace`, `HFTokenSpace`); `device.resolve_device`; escritores de artefactos | **Adoptado** |
+| 3 | Puertos y adaptadores | Arquitectura hexagonal (Cockburn) | `TokenSpace` como interfaz pequeña con un adaptador (`HFTokenSpace`); `device.resolve_device`; escritores de artefactos | **Adoptado** |
 | 4 | Regla de dependencias y aciclicidad | Principio de dependencias acíclicas | Grafo de §3.2 sin ciclos a nivel de módulo (T-006) | **Adoptado** |
 | 5 | Secure by design / fail-closed | NIST SSDF SP 800-218; principio de fallo cerrado | `provenance.py` verifica hashes y falla con `ProvenanceError`; write-once; sin secretos en el repo; CI con `contents: read` y `persist-credentials: false` | **Adoptado** en procedencia; ledger con cadena de hashes y HMAC implementado; **Pendiente** API/KMS |
 | 6 | Reproducibilidad | Semilla única, determinismo, versiones inmutables | `set_global_seed` con `use_deterministic_algorithms(True)`; revisión HF de 40 hex; lock con hashes; manifiestos por run | **Adoptado** |
 | 7 | Cadena de suministro | NIST SSDF; SLSA (niveles de procedencia) | Pins exactos, `uv.lock` autoritativo, export con hashes, Dependabot, auditoría contra allowlist fechada, Actions fijadas por SHA (T-005) | **Parcial**: la auditoría bloquea avisos nuevos vía allowlist fechada; 6 avisos únicos de `transformers` 4.x siguen aceptados; `trust_remote_code=True` es riesgo aceptado documentado |
-| 8 | Testing | Pirámide de pruebas, pruebas de contrato, property-based testing | 411 pruebas rápidas + 1 slow + e2e; umbral de cobertura 80 % (actual 89.39 %); sin Hypothesis ni mutation testing | **Parcial** |
+| 8 | Testing | Pirámide de pruebas, pruebas de contrato, property-based testing | 439 pruebas con modelo real + e2e; umbral de cobertura 80 % (actual 89.10 %); sin Hypothesis ni mutation testing | **Parcial** |
 | 9 | Observabilidad | Logs estructurados, métricas, trazas (OpenTelemetry) | JSON write-once por run; no hay logging estructurado ni métricas de runtime | **Pendiente** |
 | 10 | MLOps y model governance | Model Cards (Mitchell et al., 2019); Datasheets (Gebru et al., 2021) | Manifiestos y tracking por marcadores; no hay model card automatizada, dataset card ni registro de experimentos más allá de JSON | **Parcial** |
 | 11 | Datos y privacidad | GDPR art. 9; LFPDPPP | Extracto CIRCLE-Seq real no versionado; `data/` ignorado; dataset card (`docs/DATASET.md`), DPIA (firmada solo por el estudiante) e inventario de licencias (SBOM) presentes | **Parcial**: revisión institucional `[PENDIENTE: ITI]` |
@@ -224,7 +223,7 @@ conteos de tests cambian con cada tarea y una copia solo puede quedarse atrás.
 
 1. **Procedencia fail-closed**: ningún peso, ataque o checkpoint C1 se carga sin verificar hashes y sidecars.
 2. **Inmutabilidad de artefactos**: write-once con detección de colisión; nunca sobrescritura silenciosa.
-3. **Modelo remoto fijado**: `use_mock=False` exige revisión de 40 hex; se rechazan ramas y etiquetas flotantes.
+3. **Modelo remoto fijado**: `ModelConfig` exige revisión de 40 hex; se rechazan ramas y etiquetas flotantes.
 4. **Ataques restringidos**: solo sobre `test`; los tokens especiales y gaps nunca se modifican.
 5. **Reproducibilidad**: semilla única, algoritmos deterministas, `CUBLAS_WORKSPACE_CONFIG`, generadores derivados.
 6. **CI de mínimo privilegio**: `contents: read`, sin persistencia de credenciales, concurrencia con cancelación y acciones fijadas por SHA de commit.
@@ -236,7 +235,7 @@ conteos de tests cambian con cada tarea y una copia solo puede quedarse atrás.
 - No hay auditoría externa ni certificación.
 - Las GitHub Actions se referencian por SHA completo (T-005).
 - No hay ledger, API gateway, KMS/HSM ni DPIA implementados; son diseño en la tesis.
-- La lane `slow` no se re-ejecutó en esta línea base.
+- La suite completa (incluido el pipeline DNABERT-2) se ejecutó en esta línea base.
 
 ---
 
@@ -271,7 +270,7 @@ tesis en `N/E` sin justificación o si introduce una cifra no medida.
 
 Toda tarea de `TASK.md` cierra solo si cumple las seis:
 
-1. **G1 Pruebas**: comportamiento nuevo cubierto por una prueba de contrato; suite rápida verde; `slow` si toca DNABERT-2 real.
+1. **G1 Pruebas**: comportamiento nuevo cubierto por una prueba de contrato; suite completa verde (siempre con el checkpoint real).
 2. **G2 Procedencia**: todo artefacto nuevo pasa por `write_once` y queda en un manifiesto verificable.
 3. **G3 Documentación**: ADR si la decisión es difícil de revertir; `STATUS.md` actualizado; término nuevo en `CONTEXT.md`.
 4. **G4 Sin conformidad**: ninguna afirmación de cumplimiento regulatorio; solo evidencia y brecha.
@@ -365,10 +364,11 @@ deuda que destape.
 
 ### 12.1 Problema
 
-Todo el código está probado, pero **no existe ni un solo resultado biológico
-real**: H1–H3 siguen en `N/E` y la única evidencia es sintética
-(`results/runs/EXP-MOCK-001`). El mock demuestra que el pipeline no se rompe;
-no demuestra nada del dominio.
+Sin resultados biológicos reales al abrir esta sección: H1–H3 estaban en
+`N/E` y la única evidencia era sintética. Hoy ya hay runs reales
+(`EXP-REAL-TRACE`, C1.0–C1.3) sobre el split primario; H1–H3 siguen en `N/E`
+hasta la matriz definitiva. Los datos sintéticos demuestran que el pipeline no
+se rompe; no demuestran nada del dominio.
 
 ### 12.2 Solución
 

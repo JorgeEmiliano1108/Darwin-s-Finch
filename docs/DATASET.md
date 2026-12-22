@@ -50,8 +50,8 @@ preclínico e in silico.
 - **Validación cruzada Tsai 2017:** 5 549 sitios detectados por CIRCLE-Seq de
   19 `guide_id` (11 secuencias únicas), solo positivos. La PAM NGG se recorta
   y no forma parte del protospacer de 20 nt.
-- **Mock** (`data/raw/circle_seq_mock/`): generado de forma determinista para
-  pruebas de integración; carece de validez biológica.
+- **Sintético** (`data/raw/circle_seq_synthetic/`): generado de forma
+  determinista para pruebas de integración; carece de validez biológica.
 
 ## Proceso de recolección
 

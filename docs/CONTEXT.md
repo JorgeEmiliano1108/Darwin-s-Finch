@@ -125,8 +125,8 @@ continua.
 
 **Token space**
 Seam que expone qué ids pueden sustituirse (`candidate_ids`), cuáles son
-especiales y una identidad estable para la caché. Adaptadores:
-`ACGTTokenSpace` (mock) y `HFTokenSpace` (DNABERT-2). Ver ADR-0010.
+especiales y una identidad estable para la caché. Único adaptador:
+`HFTokenSpace` (DNABERT-2). Ver ADR-0010.
 
 **FGSM**
 Token FGSM no dirigido en un solo paso: se puntúa cada sustitución `ACGT` por su
@@ -227,14 +227,11 @@ pesos en `models/{modelo}/{exp_id}/`. Ver ADR-0009.
 `RunManifest`: procedencia completa de un run (git SHA, versiones, revisión HF,
 hashes de datos/splits, semilla y configuración resuelta).
 
-**Mock**
-Adaptador local diminuto de DNABERT-2 (`use_mock: true`) con la misma interfaz
-de clasificación. Permite tests y el pipeline e2e sin red ni GPU.
-
 **Synthetic dataset**
-Dataset CIRCLE-Seq generado de forma determinista para el modo mock. Se escribe
-en `data/raw/circle_seq/` con `write_once` y se ingesta por el mismo camino que
-los datos reales.
+Dataset CIRCLE-Seq generado de forma determinista a partir de secuencias ACGT
+sintéticas. Se escribe con `write_once` y se ingesta por el mismo camino que los
+datos reales. Es el único doble admitido: el modelo y el tokenizer son siempre
+el checkpoint real fijado (ADR-0025).
 
 ## Vocabulario de arquitectura
 

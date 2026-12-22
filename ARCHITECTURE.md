@@ -172,7 +172,7 @@ def build_dataloaders(
 **Contrato de `build_dataloaders`**
 
 - Tokenizer inyectado: `AutoTokenizer.from_pretrained(..., trust_remote_code=True)`
-  o el adaptador mock de `tokenization.py`.
+  (el adaptador real de `tokenization.py`).
 - `max_length=128`, `padding="max_length"`, `truncation=True`.
 - Es puro: no calcula ni escribe splits ni artefactos.
 - `DataLoader` con `shuffle=True` solo en `train`; `worker_init_fn` y `generator`
@@ -209,7 +209,7 @@ def finetune_c0(
 - `AutoModelForSequenceClassification.from_pretrained(cfg.model_id, num_labels=2, trust_remote_code=True, revision=cfg.revision)`.
 - Cabeza de clasificación con dropout `0.1`; `ignore_mismatched_sizes=False`.
 - Congela embeddings solo si `cfg.freeze_embeddings=True`; por defecto se fine-tunea el encoder completo.
-- `cfg.use_mock=True` construye un clasificador local diminuto con la misma interfaz, sin descargar pesos; se usa en tests.
+- Siempre carga el checkpoint real fijado; no hay camino alternativo (ADR-0025).
 
 **Contrato de `evaluate` (`evaluation.py`)**
 
@@ -277,9 +277,9 @@ def run_attack(loader, context, *, attack: str, epsilon: float, iterations: int,
 
 **Seam de tokens**
 
-- `TokenSpace` tiene dos adaptadores: `ACGTTokenSpace` (mock) y `HFTokenSpace` (DNABERT-2).
-- Solo se sustituyen ids de `candidate_ids` y solo en posiciones cuyo id actual también es candidato. En el mock son `A, C, G, T`: no se tocan gaps (`-`) ni tokens especiales.
-- En DNABERT-2 solo son elegibles los tokens de una base; sustituir un token BPE multi-base cambiaría la longitud alineada y rompería el presupuesto L0.
+- `TokenSpace` tiene un único adaptador: `HFTokenSpace` (DNABERT-2).
+- Solo se sustituyen ids de `candidate_ids` y solo en posiciones cuyo id actual también es candidato: no se tocan tokens especiales (incluido `[UNK]`, que es lo que produce un gap `-`).
+- Solo son elegibles los tokens de una base; sustituir un token BPE multi-base cambiaría la longitud alineada y rompería el presupuesto L0.
 
 **Contrato común**
 
@@ -341,7 +341,7 @@ def apply_synaptic_diversity(
 - `noise_std=0.01`, `mask_ratio=0.1`, `seed` obligatoria.
 - Actúa solo sobre sinapsis supervivientes (`mask == 1`): ruido gaussiano `N(0, noise_std)` y máscara aleatoria de diversidad con fracción `mask_ratio`.
 - No altera biases, `LayerNorm` ni la cabeza de clasificación.
-- La definición operativa exacta y su justificación se registran en `docs/adr/0001-synaptic-diversity.md`.
+- La definición operativa exacta y su justificación se registran en `docs/adr/0003-synaptic-diversity.md`.
 - Devuelve una copia del modelo; no muta C0 in-place.
 
 **Contrato de `apply_homeostasis` (DP3)**
@@ -685,8 +685,8 @@ Darwin-s-Finch/
 ├── configs/
 │   ├── base.yaml
 │   ├── c0_dnabert2.yaml
-│   ├── c0_mock.yaml
-│   ├── c1_mock.yaml
+│   ├── c0_synthetic.yaml
+│   ├── c1_synthetic.yaml
 │   ├── c1_pruning.yaml
 │   └── attacks/
 │       ├── fgsm.yaml
@@ -694,20 +694,20 @@ Darwin-s-Finch/
 ├── data/                      # (git-ignored) regenerable desde el crudo
 │   ├── raw/
 │   │   ├── circle_seq/        # extracto real
-│   │   └── circle_seq_mock/   # generador sintético determinista
+│   │   └── circle_seq_synthetic/  # generador sintético determinista
 │   ├── processed/
 │   │   ├── circle_seq.parquet
-│   │   └── circle_seq_mock.parquet
+│   │   └── circle_seq_synthetic.parquet
 │   ├── splits/
 │   │   ├── train.parquet
 │   │   ├── val.parquet
 │   │   ├── test.parquet
 │   │   └── manifest.json
-│   └── splits_mock/           # mismo contrato, datos sintéticos
+│   └── splits_synthetic/     # mismo contrato, datos sintéticos
 ├── docs/
 │   ├── STATUS.md
 │   ├── CONTEXT.md
-│   └── adr/                   # 0001-… a 0021-… (ver README de ADR)
+│   └── adr/                   # 0001-… a 0025-…
 ├── models/                    # (git-ignored)
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/
