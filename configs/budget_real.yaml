@@ -4,14 +4,20 @@
 # condition with a guessed seconds_per_epoch would turn the budget verdict
 # into fiction; T-701 requires measured arithmetic, not assumed.
 #
-# C0 measured 2026-12-19/20: 5 epochs in 22 min 48 s of wall time on the
-# RTX 4050 (6 GB, AMP bf16, batch 32) -> 273.6 s/epoch.
-# RobustSAM measured 2026-12-22 (EXP-SAM-TIMING, 1 epoch, no AMP):
-# 14 min 32.76 s -> 872.8 s/epoch (about 3.2x C0; a 5-epoch trial is ~72 min,
-# so the per-trial timeout must be raised above the 3600 s default).
-# [PENDIENTE: medir AdvTrain, FreeLB y ADFAR]
+# All probes: one epoch on the RTX 4050 (6 GB), batch 32, primary split.
+# C0        measured 2026-12-19/20: 273.6 s/epoch (5 epochs in 22 min 48 s, AMP bf16).
+# AdvTrain  measured 2026-12-22: 10 min 26.46 s ->  626.5 s/epoch (2.3x C0, AMP).
+# FreeLB    measured 2026-12-22: 19 min 54.95 s -> 1195.0 s/epoch (4.4x C0, AMP).
+# ADFAR     measured 2026-12-22: 13 min 44.14 s ->  824.1 s/epoch (3.0x C0, AMP).
+# RobustSAM measured 2026-12-22: 14 min 32.76 s ->  872.8 s/epoch (3.2x C0, no AMP).
+#
+# A 5-epoch FreeLB trial is about 100 min, so the per-trial timeout must be
+# raised to 7200 s for the stage-1 matrix (the default is 3600 s).
 budget_gpu_hours: 80
 
 conditions:
   C0: {trials: 10, folds: 1, epochs: 5, seconds_per_epoch: 273.6}
+  AdvTrain: {trials: 10, folds: 1, epochs: 5, seconds_per_epoch: 626.46}
+  FreeLB: {trials: 10, folds: 1, epochs: 5, seconds_per_epoch: 1194.95}
+  ADFAR: {trials: 10, folds: 1, epochs: 5, seconds_per_epoch: 824.14}
   RobustSAM: {trials: 10, folds: 1, epochs: 5, seconds_per_epoch: 872.8}

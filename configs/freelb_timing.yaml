@@ -1,0 +1,13 @@
+defaults:
+  - c0_dnabert2_trace
+
+# T-701: one-epoch FreeLB timing probe (AMP on, like its matrix cell).
+# The resulting wall time feeds configs/budget_real.yaml; it is not a matrix cell.
+exp_id: EXP-FREELB-TIMING
+
+training:
+  adversarial: true
+  adv_attack: freelb
+  adv_epsilon: 0.01
+  adv_steps: 3
+  epochs: 1
