@@ -54,10 +54,7 @@ known-first-party = ["darwin_ann"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-ra -m 'not slow'"
-markers = [
-  "slow: tests that download models or need significant compute",
-]
+addopts = "-ra"
 
 [tool.coverage.run]
 source = ["src/darwin_ann"]
