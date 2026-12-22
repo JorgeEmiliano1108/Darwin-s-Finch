@@ -1,0 +1,28 @@
+exp_id: EXP-MATRIX-REAL
+output_dir: results/matrix/EXP-MATRIX-REAL-S1
+budget_gpu_hours: 80
+
+# Stage 1 of the primary matrix: the C0-derived conditions the current runner
+# can execute end to end (fine-tune -> run artifacts -> trial record).
+# C1.0 and the four C1 ablations (Table 4.2) are stage 2: they need the
+# per-trial evaluation extension (build C1, attack, metrics) tracked in TASK.md.
+# C1.1-REAL-TRACE-V2 is valid (sanity passed) but does not support H1/H2
+# (clean AUC 0.6424 < C0 0.8189, Delta AUC 0.1223 > 0.0386); the C1 family is
+# stage 2, not excluded (ADR-0026).
+#
+# Primary protocol: the 80/10/10 grouped holdout exposed as fold 0
+# (data/splits/protocol-80-10-10/folds/fold_0 -> primary split).
+# K=5 is infeasible with 16 groups; K=4 remains a restricted secondary
+# analysis for C0/C1.3 only (PLAN.md §12.5), not part of this matrix.
+# Seeds: 10 per the pre-registered ">= 10 repetitions" (trial seeds 42-51).
+folds_dir: data/splits/protocol-80-10-10/folds
+
+conditions:
+  C0: configs/c0_dnabert2_trace.yaml
+  AdvTrain: configs/advtrain_real_trace.yaml
+  FreeLB: configs/freelb_real_trace.yaml
+  ADFAR: configs/adfar_real_trace.yaml
+  RobustSAM: configs/robustsam_real_trace.yaml
+
+seeds: [42, 43, 44, 45, 46, 47, 48, 49, 50, 51]
+folds: [0]

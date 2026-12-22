@@ -1,0 +1,11 @@
+defaults:
+  - c1_0_real_trace
+
+# S3/T-701: C1.1 rebuilt after ADR-0026 (homeostasis uses frozen running
+# statistics at evaluation). The previous EXP-C1.1-REAL-TRACE is superseded:
+# its evaluation depended on batch composition and order.
+exp_id: EXP-C1.1-REAL-TRACE-V2
+
+plasticity:
+  homeostasis: true
+  homeostasis_coefficient: 0.1

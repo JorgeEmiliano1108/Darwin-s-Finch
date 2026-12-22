@@ -1,0 +1,11 @@
+defaults:
+  - c0_dnabert2_trace
+
+# T-701 matrix cell: AdvTrain baseline, seed 42, primary split.
+exp_id: EXP-ADVTRAIN-REAL-TRACE
+
+training:
+  adversarial: true
+  adv_attack: fgsm
+  adv_epsilon: 0.01
+  adv_iterations: 1

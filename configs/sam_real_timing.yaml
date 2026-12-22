@@ -1,0 +1,16 @@
+defaults:
+  - c0_dnabert2
+
+# T-701: one-epoch SAM timing probe (no AMP). The resulting wall time feeds
+# configs/budget_real.yaml; it is not a matrix cell.
+exp_id: EXP-SAM-TIMING
+
+training:
+  adversarial: true
+  adv_attack: fgsm
+  adv_epsilon: 0.01
+  adv_iterations: 1
+  sam: true
+  sam_rho: 0.05
+  use_amp: false
+  epochs: 1

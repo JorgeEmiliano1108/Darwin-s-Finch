@@ -1,0 +1,15 @@
+defaults:
+  - c0_dnabert2_trace
+
+# T-701 preflight: SAM timing/VRAM measurement only (1 epoch, not a matrix cell).
+exp_id: EXP-SAM-PREFLIGHT
+
+training:
+  adversarial: true
+  adv_attack: fgsm
+  adv_epsilon: 0.01
+  adv_iterations: 1
+  sam: true
+  sam_rho: 0.05
+  use_amp: false
+  epochs: 1

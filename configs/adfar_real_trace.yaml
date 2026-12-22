@@ -1,0 +1,11 @@
+defaults:
+  - c0_dnabert2_trace
+
+exp_id: EXP-ADFAR-REAL-TRACE
+
+training:
+  adversarial: true
+  adv_attack: adfar
+  adv_epsilon: 0.01
+  adv_iterations: 2
+  adv_beta: 1.0

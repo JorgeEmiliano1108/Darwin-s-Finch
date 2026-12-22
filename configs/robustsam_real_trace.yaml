@@ -1,0 +1,15 @@
+defaults:
+  - c0_dnabert2_trace
+
+# Full 5-epoch Robust SAM matrix cell (the 1-epoch preflight is
+# configs/sam_real_trace.yaml).
+exp_id: EXP-SAM-REAL-TRACE
+
+training:
+  adversarial: true
+  adv_attack: fgsm
+  adv_epsilon: 0.01
+  adv_iterations: 1
+  sam: true
+  sam_rho: 0.05
+  use_amp: false

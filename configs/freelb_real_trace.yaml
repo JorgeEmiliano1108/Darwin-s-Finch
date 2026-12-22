@@ -1,0 +1,10 @@
+defaults:
+  - c0_dnabert2_trace
+
+exp_id: EXP-FREELB-REAL-TRACE
+
+training:
+  adversarial: true
+  adv_attack: freelb
+  adv_epsilon: 0.01
+  adv_steps: 3
