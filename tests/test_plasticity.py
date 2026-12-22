@@ -266,6 +266,90 @@ def test_homeostasis_is_deterministic(real_model: nn.Module, real_tokenizer: Any
     assert first.observed == second.observed
 
 
+_HOMEOSTASIS_SEQUENCES = [
+    "ACGTACGTACGTACGTACGT",
+    "ACGTACGTACGTACGTACGA",
+    "ACGTACGTACGTACGTACGC",
+    "ACGTACGTACGTACGTACGG",
+    "ACGTACGTACGTACGTACCA",
+    "ACGTACGTACGTACGTACCC",
+]
+
+
+def _logits(model: nn.Module, tokenizer: Any, sequences: list[str]) -> torch.Tensor:
+    encoded = encode(tokenizer, sequences, max_length=16)
+    with torch.no_grad():
+        return model(**encoded).logits
+
+
+def test_homeostasis_eval_is_invariant_to_batch_composition(
+    real_model: nn.Module, real_tokenizer: Any
+) -> None:
+    regulated = apply_homeostasis(real_model, coefficient=0.5).model.eval()
+
+    full = _logits(regulated, real_tokenizer, _HOMEOSTASIS_SEQUENCES)
+    chunks = torch.cat(
+        [
+            _logits(regulated, real_tokenizer, _HOMEOSTASIS_SEQUENCES[:1]),
+            _logits(regulated, real_tokenizer, _HOMEOSTASIS_SEQUENCES[1:4]),
+            _logits(regulated, real_tokenizer, _HOMEOSTASIS_SEQUENCES[4:]),
+        ]
+    )
+
+    assert torch.allclose(full, chunks, atol=1e-5)
+
+
+def test_homeostasis_statistics_update_only_in_train_mode(
+    real_model: nn.Module, real_tokenizer: Any
+) -> None:
+    regulated = apply_homeostasis(real_model, coefficient=0.5).model
+    batch = _batch(real_tokenizer)
+
+    def snapshot() -> dict[str, torch.Tensor]:
+        return {
+            name: value.clone()
+            for name, value in regulated.state_dict().items()
+            if "homeostasis" in name
+        }
+
+    regulated.train()
+    with torch.no_grad():
+        regulated(**batch)
+    trained = snapshot()
+    assert trained
+
+    regulated.eval()
+    with torch.no_grad():
+        regulated(**batch)
+    assert all(torch.equal(value, snapshot()[name]) for name, value in trained.items())
+
+    regulated.train()
+    with torch.no_grad():
+        regulated(**batch)
+    assert any(not torch.equal(value, snapshot()[name]) for name, value in trained.items())
+
+
+def test_homeostasis_state_roundtrip_preserves_eval_logits(
+    real_model: nn.Module, real_tokenizer: Any
+) -> None:
+    batch = _batch(real_tokenizer)
+    first = apply_homeostasis(real_model, coefficient=0.5).model
+    first.train()
+    with torch.no_grad():
+        first(**batch)
+    first.eval()
+    with torch.no_grad():
+        expected = first(**batch).logits
+
+    second = apply_homeostasis(real_model, coefficient=0.5).model
+    second.load_state_dict(first.state_dict())
+    second.eval()
+    with torch.no_grad():
+        actual = second(**batch).logits
+
+    assert torch.allclose(expected, actual, atol=1e-6)
+
+
 def test_homeostasis_rejects_invalid_parameters(real_model: nn.Module) -> None:
     with pytest.raises(ValueError, match="coefficient"):
         apply_homeostasis(real_model, coefficient=1.5)

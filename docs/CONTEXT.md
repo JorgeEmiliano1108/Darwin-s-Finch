@@ -92,7 +92,10 @@ adversarial. No está soportado con AMP.
 **Homeóstasis**
 Mecanismo de plasticidad DP3 que regula la media y la varianza de las
 activaciones hacia valores objetivo μ₀ y σ₀² con coeficiente λ: λ=0 es no-op y
-λ=1 estandariza por completo.
+λ=1 estandariza por completo. En entrenamiento normaliza con las estadísticas
+del batch y acumula estadísticas de ejecución; en evaluación usa esas
+estadísticas congeladas, de modo que el resultado no depende del batch ni del
+orden (ADR-0026).
 
 **TTA (adaptación en inferencia)**
 Ajuste acotado en inferencia: un paso de descenso de entropía sobre una

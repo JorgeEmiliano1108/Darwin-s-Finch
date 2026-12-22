@@ -276,9 +276,12 @@ def apply_homeostasis(
 ) -> HomeostasisResult:
     """Return a copy whose LayerNorm activations are pulled toward targets.
 
-    The hook is a no-op at ``coefficient=0`` and tends to full per-unit
-    standardization at ``1``. ``observed`` is filled on every forward with the
-    batch statistics of each regulated layer.
+    Training forwards normalise with the current batch statistics and
+    accumulate running statistics in registered buffers. Evaluation forwards
+    use those frozen statistics, so logits do not depend on how examples are
+    batched or ordered (ADR-0026). The hook is a no-op at ``coefficient=0``
+    and tends to full per-unit standardization at ``1``. ``observed`` is
+    filled on every forward with the batch statistics of each regulated layer.
     """
 
     if not 0.0 <= coefficient <= 1.0:
@@ -288,39 +291,82 @@ def apply_homeostasis(
 
     regulated = copy.deepcopy(model)
     observed: dict[str, dict[str, float]] = {}
-    layers: list[str] = []
 
-    def _make_hook(name: str):
-        def _hook(_module: nn.Module, _inputs: object, output: object) -> object:
+    def _make_hook(index: int, has_state: bool):
+        def _hook(module: nn.Module, _inputs: object, output: object) -> object:
             if not isinstance(output, torch.Tensor) or output.dim() < 2:
                 return output
             dims = tuple(range(output.dim() - 1))
-            mean = output.mean(dim=dims, keepdim=True)
-            variance = output.var(dim=dims, unbiased=False, keepdim=True)
-            observed[name] = {
-                "mean": float(mean.mean().item()),
-                "variance": float(variance.mean().item()),
+            mean = output.mean(dim=dims)
+            variance = output.var(dim=dims, unbiased=False)
+            observed[f"layer_{index}"] = {
+                "mean": float(mean.detach().mean().item()),
+                "variance": float(variance.detach().mean().item()),
             }
             if coefficient == 0.0:
                 return output
-            normalized = (output - mean) / torch.sqrt(variance + 1e-5)
+            if has_state:
+                mean_name, variance_name, count_name = _homeostasis_buffer_names(index)
+                running_mean = getattr(regulated, mean_name)
+                running_variance = getattr(regulated, variance_name)
+                running_count = getattr(regulated, count_name)
+                if module.training:
+                    with torch.no_grad():
+                        n = output.numel() // output.shape[-1]
+                        batch_mean = mean.detach().double()
+                        batch_variance = variance.detach().double()
+                        total = running_count + n
+                        delta = batch_mean - running_mean
+                        running_mean.add_(delta * (n / total))
+                        m2 = (
+                            running_variance * running_count
+                            + batch_variance * n
+                            + delta.pow(2) * running_count * n / total
+                        )
+                        running_variance.copy_(m2 / total)
+                        running_count.copy_(total)
+                    stats_mean, stats_variance = mean, variance
+                else:
+                    stats_mean = running_mean.to(output.dtype)
+                    stats_variance = running_variance.to(output.dtype)
+            elif module.training:
+                stats_mean, stats_variance = mean, variance
+            else:
+                stats_mean = torch.as_tensor(target_mean, dtype=output.dtype, device=output.device)
+                stats_variance = torch.as_tensor(
+                    target_variance, dtype=output.dtype, device=output.device
+                )
+            normalized = (output - stats_mean) / torch.sqrt(stats_variance + 1e-5)
             normalized = normalized * math.sqrt(target_variance) + target_mean
             return output + coefficient * (normalized - output)
 
         return _hook
 
+    targets: list[tuple[str, nn.Module, int | None]] = []
     for name, module in regulated.named_modules():
         if isinstance(module, nn.LayerNorm):
-            module.register_forward_hook(_make_hook(name))
-            layers.append(name)
-    if not layers:
+            targets.append((name, module, int(module.normalized_shape[-1])))
+    if not targets:
         activation_types = (nn.Tanh, nn.GELU, nn.ReLU)
         for name, module in regulated.named_modules():
             if isinstance(module, activation_types):
-                module.register_forward_hook(_make_hook(name))
-                layers.append(name)
-    if not layers:
+                targets.append((name, module, None))
+    if not targets:
         raise ValueError("El modelo no tiene LayerNorm ni activaciones regulables")
+
+    layers: list[str] = []
+    for index, (name, module, hidden) in enumerate(targets):
+        if hidden is not None:
+            mean_name, variance_name, count_name = _homeostasis_buffer_names(index)
+            regulated.register_buffer(
+                mean_name, torch.full((hidden,), target_mean, dtype=torch.float64)
+            )
+            regulated.register_buffer(
+                variance_name, torch.full((hidden,), target_variance, dtype=torch.float64)
+            )
+            regulated.register_buffer(count_name, torch.zeros((), dtype=torch.float64))
+        module.register_forward_hook(_make_hook(index, has_state=hidden is not None))
+        layers.append(name)
 
     return HomeostasisResult(
         model=regulated,
@@ -329,6 +375,16 @@ def apply_homeostasis(
         target_mean=target_mean,
         target_variance=target_variance,
         observed=observed,
+    )
+
+
+def _homeostasis_buffer_names(index: int) -> tuple[str, str, str]:
+    """Return the deterministic state-dict names of one regulated layer."""
+
+    return (
+        f"_homeostasis_mean_{index}",
+        f"_homeostasis_variance_{index}",
+        f"_homeostasis_count_{index}",
     )
 
 

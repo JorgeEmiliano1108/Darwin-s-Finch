@@ -348,6 +348,7 @@ def apply_synaptic_diversity(
 
 - Regula las salidas de `LayerNorm` y, si no hay, de las activaciones `Tanh`/`GELU`/`ReLU`.
 - Ajusta media y varianza por unidad hacia `target_mean` y `target_variance` con coeficiente `λ ∈ [0, 1]`: `λ=0` es no-op y `λ=1` estandariza por completo.
+- En entrenamiento normaliza con las estadísticas del batch y las acumula en buffers del `state_dict`; en evaluación usa esas estadísticas congeladas, de modo que los logits no dependen del batch ni del orden (ADR-0026).
 - Devuelve una copia con hooks de forward y un registro `observed` de las estadísticas por capa, llenado en cada forward.
 - `build_c1` lo aplica al final si `cfg.homeostasis=True`.
 
@@ -707,7 +708,7 @@ Darwin-s-Finch/
 ├── docs/
 │   ├── STATUS.md
 │   ├── CONTEXT.md
-│   └── adr/                   # 0001-… a 0025-…
+│   └── adr/                   # 0001-… a 0026-…
 ├── models/                    # (git-ignored)
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/
@@ -833,6 +834,10 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 | ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.2-i1 | Ensemble | FGSM | 0.2 | 1 | 0.673 | 0.000 | -0.026 | Completado |
 | ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.3-i1 | Ensemble | FGSM | 0.3 | 1 | 0.673 | 0.000 | -0.026 | Completado |
 | ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-FGSM-e0.5-i1 | Ensemble | FGSM | 0.5 | 1 | 0.673 | 0.000 | -0.026 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-V2 | Ensemble | None | 0 | 0 | 0.725 | 0.000 | 0.000 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-V2-FGSM-e0.01-i1 | Ensemble | FGSM | 0.01 | 1 | 0.725 | 0.000 | 0.055 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-V2-FGSM-e0.05-i1 | Ensemble | FGSM | 0.05 | 1 | 0.725 | 0.000 | 0.055 | Completado |
+| ENSEMBLE-EXP-REAL-TRACE-EXP-C1.0-REAL-TRACE-EXP-C1.1-REAL-TRACE-V2-FGSM-e0.1-i1 | Ensemble | FGSM | 0.1 | 1 | 0.725 | 0.000 | 0.055 | Completado |
 | EXP-C1.0-REAL-TRACE | C1 | None | 0 | 0 | 0.781 | 0.000 | 0.000 | Completado |
 | EXP-C1.0-REAL-TRACE-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.781 | 0.000 | 0.043 | Completado |
 | EXP-C1.0-REAL-TRACE-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.781 | 0.000 | 0.043 | Completado |
@@ -845,6 +850,17 @@ La tabla se autogenera con `scripts/06_update_tracking.py` a partir de `results/
 | EXP-C1.1-REAL-TRACE-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.521 | 0.000 | -0.067 | Completado |
 | EXP-C1.1-REAL-TRACE-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.521 | 0.000 | -0.067 | Completado |
 | EXP-C1.1-REAL-TRACE-FGSM-e0.5-i1 | C1 | FGSM | 0.5 | 1 | 0.521 | 0.000 | -0.067 | Completado |
+| EXP-C1.1-REAL-TRACE-V2 | C1 | None | 0 | 0 | 0.642 | 0.000 | 0.000 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-ADAPTED | C1 | None | 0 | 0 | 0.642 | 0.000 | 0.000 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-ADAPTED-FGSM-e0.01-i1 | C1 | FGSM | 0.01 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-ADAPTED-FGSM-e0.05-i1 | C1 | FGSM | 0.05 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-ADAPTED-FGSM-e0.1-i1 | C1 | FGSM | 0.1 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.01-i1 | C1 | FGSM | 0.01 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.05-i1 | C1 | FGSM | 0.05 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.1-i1 | C1 | FGSM | 0.1 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.2-i1 | C1 | FGSM | 0.2 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.3-i1 | C1 | FGSM | 0.3 | 1 | 0.642 | 0.000 | 0.122 | Completado |
+| EXP-C1.1-REAL-TRACE-V2-FGSM-e0.5-i1 | C1 | FGSM | 0.5 | 1 | 0.642 | 0.000 | 0.122 | Completado |
 | EXP-REAL-TRACE | C0 | None | 0 | 0 | 0.819 | 0.000 | 0.000 | Completado |
 | EXP-REAL-TRACE-FGSM-e0.2-i1 | C0 | FGSM | 0.2 | 1 | 0.819 | 0.000 | 0.039 | Completado |
 | EXP-REAL-TRACE-FGSM-e0.3-i1 | C0 | FGSM | 0.3 | 1 | 0.819 | 0.000 | 0.039 | Completado |

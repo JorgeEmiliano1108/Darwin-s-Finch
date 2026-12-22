@@ -170,15 +170,10 @@ def load_c1(
 
     model = build_c0(cfg)
     model = wrap_with_masks(model, sidecar.masks)
-    try:
-        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        model.load_state_dict(state)
-    except (OSError, pickle.UnpicklingError, RuntimeError, ValueError) as exc:
-        raise ProvenanceError(
-            "invalid_c1_weights", f"El checkpoint {checkpoint} no es válido: {exc}"
-        ) from exc
-    # Homeostasis hooks are not part of the state dict; reapply them so a
-    # reloaded C1.1 reproduces the model that was saved (ADR-0018/0024).
+    # Homeostasis hooks are not parameters: they register running-statistics
+    # buffers that are part of the checkpoint, so they must exist before the
+    # state dict is loaded (ADR-0026). A checkpoint written before the frozen
+    # statistics existed fails closed instead of evaluating with batch stats.
     if sidecar.plasticity.get("homeostasis") is True:
         model = apply_homeostasis(
             model,
@@ -186,6 +181,13 @@ def load_c1(
             target_mean=float(sidecar.plasticity.get("homeostasis_target_mean", 0.0)),
             target_variance=float(sidecar.plasticity.get("homeostasis_target_variance", 1.0)),
         ).model
+    try:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+    except (OSError, pickle.UnpicklingError, RuntimeError, ValueError) as exc:
+        raise ProvenanceError(
+            "invalid_c1_weights", f"El checkpoint {checkpoint} no es válido: {exc}"
+        ) from exc
     model.eval()
     return model
 
