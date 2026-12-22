@@ -160,6 +160,10 @@ def build_dataloaders(
   fuerza a `test`; los cromosomas nunca cruzan splits en ese modo. El manifiesto
   registra `grouping` con modo, umbral, holdout y número de grupos.
 - Cada split debe contener ambas clases; si no, `prepare_splits` falla.
+- `load_splits` verifica que el `seed` del manifiesto coincida con `data.split_seed`
+  cuando está declarado (semilla del artefacto de datos) y, si no, con
+  `data.seed`. La semilla del trial no invalida un split ya generado
+  (ADR-0007, ADR-0027).
 
 **Contrato de `prepare_folds`**
 
@@ -544,6 +548,9 @@ def read_ledger(path) -> tuple[LedgerEntry, ...]: ...
 def build_trial_matrix(conditions, seeds, folds) -> tuple[TrialSpec, ...]: ...
 def run_matrix(specs, execute, *, output_dir, budget_gpu_hours=None, clock=...) -> tuple[TrialRecord, ...]: ...
 def aggregate_records(records, *, seed=0, confidence=0.95) -> tuple[AggregateResult, ...]: ...
+def parse_condition_plan(value) -> ConditionPlan: ...
+def trial_pipeline_payloads(train, *, spec, c1=None, attack=None, splits_dir=None) -> dict[str, dict[str, Any]]: ...
+def select_trial_metrics(records, *, epsilon) -> dict[str, float]: ...
 ```
 
 **Contrato**
@@ -552,6 +559,9 @@ def aggregate_records(records, *, seed=0, confidence=0.95) -> tuple[AggregateRes
 - `run_matrix` mide el tiempo por trial, escribe `trials/{trial_id}.json` write-once y `aggregates.json`, y lanza `BudgetExceededError` si el acumulado supera el presupuesto (sin borrar la evidencia ya escrita).
 - La agregación usa `mean_ci` sembrado (ADR-0015); la desviación es muestral (`ddof=1`) y 0 con un solo trial.
 - El ejecutor y el reloj son inyectables: el runner no entrena por sí mismo ni toca GPU en las pruebas.
+- Una condición es una ruta de configuración o una cadena `{train, c1, attack}`; `c1` y `attack` se declaran juntos y los directorios de pesos encadenan (C1 lee el C0 del trial y el ataque ataca ese mismo C0).
+- `trial_pipeline_payloads` da a cada paso el sufijo del trial en su `exp_id` y comparte semilla y splits; los artefactos adversariales se generan sobre C0 y se transfieren a C1.
+- `select_trial_metrics` exige el gate de sanidad del registro limpio y un único registro válido por epsilon: un trial que no lo cumple no entra en la matriz.
 
 ---
 

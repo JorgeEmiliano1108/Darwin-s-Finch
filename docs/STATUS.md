@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-22 (homeóstasis determinista, ADR-0026).
+> Última actualización: 2026-12-22 (cadena por trial y presupuesto medido, T-701).
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline sintético corre de
 > extremo a extremo con los scripts 01→13 y la suite usa siempre el checkpoint
@@ -440,6 +440,35 @@ vive en `TASK.md`; aquí no se repite.
   `config.model` ahora se interpreta con `model_config_from_payload`, que ignora
   solo esos campos retirados y rechaza cualquier otro desconocido (prueba de
   contrato). El ensemble C1.3 pudo volver a ejecutarse.
+
+## Mantenimiento 2026-12-22 (T-701: cadena por trial y presupuesto medido)
+
+- **Bloqueo real (`diagnose`).** La matriz pre-registra 10 semillas (42-51),
+  pero el payload del trial inyectaba la semilla del trial en `data.seed` y
+  `load_splits` la comparaba con la del manifiesto de splits (42): 9 de 10
+  semillas fallaban con "Los splits se generaron con seed=42 y la config usa
+  seed=43". Regenerar el split por semilla rompería la comparación pareada.
+  `DataConfig.split_seed` declara la semilla del artefacto de datos y
+  `load_splits` la usa cuando está presente; `trial_config_payload` la conserva
+  en cada paso del trial (ADR-0027, propuesto). Verificado con el fold real:
+  las semillas 42, 43 y 51 cargan 54317/6848/6710 filas.
+- **Cadena por trial (`tdd`).** Una condición de la matriz puede ser una ruta o
+  `{train, c1, attack}`: `ConditionPlan` valida que `c1` y `attack` se declaren
+  juntos y que los directorios de pesos encadenen; `trial_pipeline_payloads`
+  deriva los tres configs con el sufijo del trial y el ataque apuntando al C0
+  del trial; `select_trial_metrics` exige el gate de sanidad del registro
+  limpio y un único registro válido por epsilon; `normalize_run_metrics`
+  unifica `auc` con `clean_auc`. `09_run_matrix.py` ejecuta 02 → 04 → 03 → 05
+  para las condiciones con cadena y no escribe trial ni agregados si la
+  sanidad falla (e2e con el pipeline sintético).
+- **Presupuesto medido.** Una época real por condición: C0 273.6 s,
+  AdvTrain 626.5 s, FreeLB 1195.0 s, ADFAR 824.1 s y RobustSAM 872.8 s. La
+  etapa 1 (50 trials × 5 épocas) cuesta **52.67 GPU-h de 80** y deja 27.33 para
+  etapa 2; un trial de FreeLB ronda 100 min, así que exige
+  `--timeout-seconds 7200`.
+- **Verificación.** Suite completa: **454 pruebas**, cobertura **89.21 %**,
+  12 min 04 s, RSS pico 6.2 GB, `ruff check` y `ruff format --check` limpios;
+  tracking `--check` en exit 0.
 
 ## Verificación
 

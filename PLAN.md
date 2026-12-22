@@ -5,8 +5,8 @@
 > especificación objetivo, en [`ARCHITECTURE.md`](ARCHITECTURE.md); el lenguaje
 > compartido, en [`docs/CONTEXT.md`](docs/CONTEXT.md).
 >
-> Línea base verificada el **2026-12-22**: **444 pruebas**, cobertura
-> **88.86 %**, 14 min 23 s, `ruff check` y `ruff format --check` limpios y
+> Línea base verificada el **2026-12-22**: **454 pruebas**, cobertura
+> **89.21 %**, 12 min 04 s, `ruff check` y `ruff format --check` limpios y
 > auditoría de dependencias con 6 avisos permitidos por la allowlist fechada.
 > Toda la suite usa el checkpoint real de DNABERT-2 (ADR-0025).
 
@@ -42,7 +42,7 @@ se referencia solo como tarea de cierre (T-702b).
 
 | Comprobación | Comando | Resultado real |
 |---|---|---|
-| Suite completa | `pytest -q` | **444 pruebas**, sin lane separada |
+| Suite completa | `pytest -q` | **454 pruebas**, sin lane separada |
 | Lint | `ruff check .` | Sin hallazgos |
 | Formato | `ruff format --check .` | 83 archivos ya formateados |
 | Modelo real | checkpoint fijado en caché HF | Toda la suite usa DNABERT-2 real (ADR-0025) |
@@ -79,7 +79,7 @@ Darwin-s-Finch/
 │   └── adr/                   0001–0026
 ├── scripts/                   01 datos → 13 análisis (solo orquestación)
 ├── src/darwin_ann/            32 módulos + vendor/GenoArmory
-└── tests/                     444 pruebas sobre el checkpoint real
+└── tests/                     454 pruebas sobre el checkpoint real
 ```
 
 ### 3.2 Capas y grafo de dependencias real
@@ -195,7 +195,7 @@ falta verificación), **Pendiente** (no existe), **Fuera de alcance** (declarado
 | 5 | Secure by design / fail-closed | NIST SSDF SP 800-218; principio de fallo cerrado | `provenance.py` verifica hashes y falla con `ProvenanceError`; write-once; sin secretos en el repo; CI con `contents: read` y `persist-credentials: false` | **Adoptado** en procedencia; ledger con cadena de hashes y HMAC implementado; **Pendiente** API/KMS |
 | 6 | Reproducibilidad | Semilla única, determinismo, versiones inmutables | `set_global_seed` con `use_deterministic_algorithms(True)`; revisión HF de 40 hex; lock con hashes; manifiestos por run | **Adoptado** |
 | 7 | Cadena de suministro | NIST SSDF; SLSA (niveles de procedencia) | Pins exactos, `uv.lock` autoritativo, export con hashes, Dependabot, auditoría contra allowlist fechada, Actions fijadas por SHA (T-005) | **Parcial**: la auditoría bloquea avisos nuevos vía allowlist fechada; 6 avisos únicos de `transformers` 4.x siguen aceptados; `trust_remote_code=True` es riesgo aceptado documentado |
-| 8 | Testing | Pirámide de pruebas, pruebas de contrato, property-based testing | 444 pruebas con modelo real + e2e; umbral de cobertura 80 % (actual 88.86 %); sin Hypothesis ni mutation testing | **Parcial** |
+| 8 | Testing | Pirámide de pruebas, pruebas de contrato, property-based testing | 454 pruebas con modelo real + e2e; umbral de cobertura 80 % (actual 89.21 %); sin Hypothesis ni mutation testing | **Parcial** |
 | 9 | Observabilidad | Logs estructurados, métricas, trazas (OpenTelemetry) | JSON write-once por run; no hay logging estructurado ni métricas de runtime | **Pendiente** |
 | 10 | MLOps y model governance | Model Cards (Mitchell et al., 2019); Datasheets (Gebru et al., 2021) | Manifiestos y tracking por marcadores; no hay model card automatizada, dataset card ni registro de experimentos más allá de JSON | **Parcial** |
 | 11 | Datos y privacidad | GDPR art. 9; LFPDPPP | Extracto CIRCLE-Seq real no versionado; `data/` ignorado; dataset card (`docs/DATASET.md`), DPIA (firmada solo por el estudiante) e inventario de licencias (SBOM) presentes | **Parcial**: revisión institucional `[PENDIENTE: ITI]` |
@@ -432,6 +432,13 @@ tiempo supuesto.
   medido: 14m32s en 1 época sin AMP (872.8 s/época, 3.2× C0, `EXP-SAM-TIMING`);
   un trial de 5 épocas ronda 72 min y exige subir el timeout por trial. La
   matriz real queda como etapa 1 de 50 trials con `configs/matrix_real.yaml`.
+- **Presupuesto completo medido (2026-12-22):** con una época real por
+  condición: C0 273.6 s, AdvTrain 626.5 s, FreeLB 1195.0 s, ADFAR 824.1 s y
+  RobustSAM 872.8 s por época. Etapa 1 (50 trials × 5 épocas) = **52.67 GPU-h**
+  de 80; quedan 27.33 para etapa 2. Un trial de FreeLB ronda 100 min, así que la
+  ejecución exige `--timeout-seconds 7200`. Además, la matriz no podía
+  ejecutarse con semillas distintas de 42: el seed del split es procedencia del
+  artefacto de datos, no semilla del trial (ADR-0027).
 
 ### 12.6 Preflight obligatorio de S9a
 
