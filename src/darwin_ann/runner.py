@@ -119,6 +119,51 @@ class AggregateResult:
         }
 
 
+@dataclass(frozen=True)
+class ConditionPlan:
+    """Configuration chain of one matrix condition.
+
+    ``train`` is the C0 fine-tune; ``c1`` and ``attack`` are declared together
+    when the condition needs the C1 build and the adversarial artifacts.
+    """
+
+    train: Path
+    c1: Path | None = None
+    attack: Path | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "train", Path(self.train))
+        if self.c1 is not None:
+            object.__setattr__(self, "c1", Path(self.c1))
+        if self.attack is not None:
+            object.__setattr__(self, "attack", Path(self.attack))
+        if (self.c1 is None) != (self.attack is None):
+            raise ValueError("c1 y attack se declaran juntos en una condición")
+
+
+def parse_condition_plan(value: object) -> ConditionPlan:
+    """Normalize a matrix condition entry: a config path or a chain mapping."""
+
+    if isinstance(value, str | Path):
+        return ConditionPlan(train=Path(value))
+    if isinstance(value, Mapping):
+        unknown = set(value) - {"train", "c1", "attack"}
+        if unknown:
+            raise ValueError(f"Claves desconocidas en la condición: {sorted(unknown)}")
+        if "train" not in value:
+            raise ValueError("La condición debe declarar 'train'")
+        paths: dict[str, Path] = {}
+        for key in ("train", "c1", "attack"):
+            if key not in value:
+                continue
+            item = value[key]
+            if not isinstance(item, str | Path):
+                raise ValueError(f"La entrada {key!r} de la condición debe ser una ruta")
+            paths[key] = Path(item)
+        return ConditionPlan(**paths)
+    raise ValueError("Cada condición debe ser una ruta o un mapeo {train, c1, attack}")
+
+
 def build_trial_matrix(
     conditions: Iterable[str],
     seeds: Iterable[int],
@@ -360,6 +405,83 @@ def load_trial_metrics(
     return metrics
 
 
+def normalize_run_metrics(metrics: Mapping[str, float]) -> dict[str, float]:
+    """Rename the run's ``auc`` to the domain name ``clean_auc``.
+
+    The matrix aggregates C0 runs and C1 chains together, so both must report
+    the same metric name for the clean AUC (CONTEXT.md).
+    """
+
+    normalized = dict(metrics)
+    if "auc" in normalized:
+        if "clean_auc" in normalized:
+            raise ValueError("El run declara 'auc' y 'clean_auc': métricas ambiguas")
+        normalized["clean_auc"] = normalized.pop("auc")
+    return normalized
+
+
+def select_trial_metrics(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    epsilon: float,
+) -> dict[str, float]:
+    """Pick the clean and reference-epsilon metrics of one evaluated trial.
+
+    Fail-closed: the clean record must pass the pre-registered sanity gate and
+    both records must be valid, unambiguous and numeric, so a failed trial never
+    enters the matrix disguised as a number.
+    """
+
+    if not epsilon > 0:
+        raise ValueError("epsilon debe ser mayor que 0")
+
+    def _matching(target: float) -> list[Mapping[str, Any]]:
+        found = []
+        for record in records:
+            value = record.get("epsilon")
+            if (
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and math.isclose(float(value), target, rel_tol=0.0, abs_tol=1e-12)
+            ):
+                found.append(record)
+        return found
+
+    clean = _matching(0.0)
+    if len(clean) != 1:
+        raise ValueError("el trial debe tener exactamente un registro limpio (epsilon=0)")
+    clean_record = clean[0]
+    if clean_record.get("valid") is not True:
+        raise ValueError("el registro limpio del trial no es válido")
+    if clean_record.get("sanity_passed") is not True:
+        raise ValueError(
+            f"el trial no supera el gate de sanidad (margen {clean_record.get('sanity_margin')})"
+        )
+
+    adversarial = _matching(epsilon)
+    if len(adversarial) != 1:
+        raise ValueError(f"el trial debe tener exactamente un registro con epsilon={epsilon}")
+    attack_record = adversarial[0]
+    if attack_record.get("valid") is not True:
+        raise ValueError(f"el registro adversarial epsilon={epsilon} no es válido")
+
+    selected = {
+        "clean_auc": clean_record.get("clean_auc"),
+        "adv_auc": attack_record.get("adv_auc"),
+        "delta_auc": attack_record.get("delta_auc"),
+        "asr": attack_record.get("asr"),
+        "sanity_margin": clean_record.get("sanity_margin"),
+    }
+    metrics: dict[str, float] = {}
+    for name, value in selected.items():
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"La métrica {name!r} del trial no es numérica")
+        if not math.isfinite(float(value)):
+            raise ValueError(f"La métrica {name!r} del trial no es finita")
+        metrics[name] = float(value)
+    return metrics
+
+
 def trial_config_payload(
     config: AppConfig,
     *,
@@ -379,12 +501,73 @@ def trial_config_payload(
     payload["exp_id"] = validate_exp_id(exp_id)
     if seed is not None:
         payload["seed"] = seed
+        if config.data.split_seed is None:
+            payload["data"]["split_seed"] = config.data.seed
     payload["data"].pop("seed", None)
     payload["training"].pop("seed", None)
     payload["training"].pop("exp_id", None)
     if splits_dir is not None:
         payload["data"]["splits_dir"] = str(splits_dir)
     return payload
+
+
+def trial_pipeline_payloads(
+    train: AppConfig,
+    *,
+    spec: TrialSpec,
+    c1: AppConfig | None = None,
+    attack: AppConfig | None = None,
+    splits_dir: str | Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Derive the reloadable configs of one trial's C0 -> attack -> C1 chain.
+
+    Every exp_id gets the trial suffix, the attack points at the C0 trial, the
+    C1 build points at the same C0 trial and all steps share seed and splits,
+    so the scripts of one trial only consume artifacts of that trial.
+    """
+
+    if (c1 is None) != (attack is None):
+        raise ValueError(
+            "c1 y attack se declaran juntos: C1 se evalúa con artefactos adversariales"
+        )
+    if c1 is not None:
+        if c1.plasticity is None:
+            raise ValueError("c1 requiere una sección plasticity")
+        if c1.plasticity.source_weights_dir != train.training.weights_dir:
+            raise ValueError(
+                f"plasticity.source_weights_dir de C1 ({c1.plasticity.source_weights_dir}) "
+                f"no coincide con training.weights_dir de C0 ({train.training.weights_dir})"
+            )
+    if attack is not None and attack.training.weights_dir != train.training.weights_dir:
+        raise ValueError(
+            f"training.weights_dir del ataque ({attack.training.weights_dir}) no coincide "
+            f"con training.weights_dir de C0 ({train.training.weights_dir})"
+        )
+    train_exp = f"{train.exp_id}-S{spec.seed:02d}-F{spec.fold:02d}"
+    payloads = {
+        "train": trial_config_payload(
+            train, exp_id=train_exp, seed=spec.seed, splits_dir=splits_dir
+        )
+    }
+    if attack is not None:
+        payload = trial_config_payload(
+            attack,
+            exp_id=f"{attack.exp_id}-S{spec.seed:02d}-F{spec.fold:02d}",
+            seed=spec.seed,
+            splits_dir=splits_dir,
+        )
+        payload["attack"]["source_exp_id"] = train_exp
+        payloads["attack"] = payload
+    if c1 is not None:
+        payload = trial_config_payload(
+            c1,
+            exp_id=f"{c1.exp_id}-S{spec.seed:02d}-F{spec.fold:02d}",
+            seed=spec.seed,
+            splits_dir=splits_dir,
+        )
+        payload["plasticity"]["source_exp_id"] = train_exp
+        payloads["c1"] = payload
+    return payloads
 
 
 def _unique_sorted(values: Iterable[Any], name: str) -> list[Any]:

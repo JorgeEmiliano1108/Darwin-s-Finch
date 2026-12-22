@@ -112,7 +112,9 @@ desviación de probabilidades entre miembros y el acuerdo.
 
 **Trial**
 Una celda condición × semilla × fold. Se identifica con `trial_id` y se persiste
-write-once con sus métricas y su costo en GPU-h.
+write-once con sus métricas y su costo en GPU-h. Una condición puede ser un
+único run C0 o una cadena C0 → ataque → C1: el ataque se genera sobre el C0 del
+trial y C1 se evalúa con esos mismos artefactos transferidos.
 
 **Clean AUC**
 ROC-AUC de C0/C1 sobre el split `test` sin perturbar.

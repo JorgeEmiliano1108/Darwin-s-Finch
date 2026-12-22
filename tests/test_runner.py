@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,13 +12,18 @@ import yaml
 from darwin_ann.config import load_config
 from darwin_ann.runner import (
     BudgetExceededError,
+    ConditionPlan,
     TrialRecord,
     TrialSpec,
     aggregate_records,
     build_trial_matrix,
     load_trial_metrics,
+    normalize_run_metrics,
+    parse_condition_plan,
     run_matrix,
+    select_trial_metrics,
     trial_config_payload,
+    trial_pipeline_payloads,
 )
 
 
@@ -279,11 +285,144 @@ def test_trial_config_payload_is_reloadable(tmp_path: Path) -> None:
     assert reloaded.data.splits_dir == Path("data/splits_mock/folds/fold_0")
 
 
+def test_trial_config_payload_keeps_the_split_seed(tmp_path: Path) -> None:
+    app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_synthetic.yaml")
+    trial_seed = app.data.seed + 1
+
+    payload = trial_config_payload(app, exp_id="EXP-TRIAL-001", seed=trial_seed)
+    path = tmp_path / "trial.yaml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=True), encoding="utf-8")
+    reloaded = load_config(path)
+
+    assert reloaded.seed == trial_seed
+    assert reloaded.data.seed == trial_seed
+    assert reloaded.data.split_seed == app.data.seed
+
+
 def test_trial_config_payload_rejects_a_negative_seed() -> None:
     app = load_config(Path(__file__).resolve().parents[1] / "configs" / "c0_synthetic.yaml")
 
     with pytest.raises(ValueError, match="seed"):
         trial_config_payload(app, exp_id="EXP-TRIAL-001", seed=-1)
+
+
+def test_trial_pipeline_payloads_rewires_the_train_attack_c1_chain() -> None:
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    train = load_config(configs / "c0_synthetic.yaml")
+    attack = load_config(configs / "attacks" / "fgsm.yaml")
+    c1 = load_config(configs / "c1_synthetic.yaml")
+
+    payloads = trial_pipeline_payloads(
+        train,
+        spec=TrialSpec("C1.0", 7, 0),
+        attack=attack,
+        c1=c1,
+        splits_dir="data/splits_synthetic/folds/fold_0",
+    )
+
+    assert set(payloads) == {"train", "attack", "c1"}
+    assert payloads["train"]["exp_id"] == "EXP-SYNTHETIC-001-S07-F00"
+    assert payloads["attack"]["exp_id"] == "EXP-SYNTHETIC-FGSM-S07-F00"
+    assert payloads["attack"]["attack"]["source_exp_id"] == "EXP-SYNTHETIC-001-S07-F00"
+    assert payloads["c1"]["exp_id"] == "EXP-C1-SYNTHETIC-S07-F00"
+    assert payloads["c1"]["plasticity"]["source_exp_id"] == "EXP-SYNTHETIC-001-S07-F00"
+    for payload in payloads.values():
+        assert payload["seed"] == 7
+        assert payload["data"]["splits_dir"] == "data/splits_synthetic/folds/fold_0"
+
+
+def test_trial_pipeline_payloads_rejects_a_broken_chain() -> None:
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    train = load_config(configs / "c0_synthetic.yaml")
+    attack = load_config(configs / "attacks" / "fgsm.yaml")
+    c1 = load_config(configs / "c1_synthetic.yaml")
+    spec = TrialSpec("C1.0", 7, 0)
+
+    with pytest.raises(ValueError, match="attack"):
+        trial_pipeline_payloads(train, spec=spec, c1=c1)
+
+    wrong_source = replace(
+        c1, plasticity=replace(c1.plasticity, source_weights_dir=Path("models/other"))
+    )
+    with pytest.raises(ValueError, match="source_weights_dir"):
+        trial_pipeline_payloads(train, spec=spec, c1=wrong_source, attack=attack)
+
+    wrong_attack = replace(attack, training=replace(attack.training, weights_dir=Path("models/c1")))
+    with pytest.raises(ValueError, match="weights_dir"):
+        trial_pipeline_payloads(train, spec=spec, c1=c1, attack=wrong_attack)
+
+
+def test_select_trial_metrics_requires_the_sanity_gate_and_the_reference_epsilon() -> None:
+    clean = {
+        "epsilon": 0.0,
+        "attack": None,
+        "valid": True,
+        "sanity_passed": True,
+        "sanity_margin": 0.12,
+        "clean_auc": 0.8,
+        "delta_auc": 0.0,
+        "asr": 0.0,
+    }
+    fgsm = {
+        "epsilon": 0.01,
+        "attack": "FGSM",
+        "valid": True,
+        "sanity_passed": True,
+        "clean_auc": 0.8,
+        "adv_auc": 0.7,
+        "delta_auc": 0.1,
+        "asr": 0.25,
+    }
+
+    assert select_trial_metrics([clean, fgsm], epsilon=0.01) == {
+        "clean_auc": 0.8,
+        "adv_auc": 0.7,
+        "delta_auc": 0.1,
+        "asr": 0.25,
+        "sanity_margin": 0.12,
+    }
+
+    with pytest.raises(ValueError, match="sanidad"):
+        select_trial_metrics([{**clean, "sanity_passed": False}, fgsm], epsilon=0.01)
+    with pytest.raises(ValueError, match="epsilon"):
+        select_trial_metrics([clean], epsilon=0.01)
+    with pytest.raises(ValueError, match="válido"):
+        select_trial_metrics([clean, {**fgsm, "valid": False}], epsilon=0.01)
+
+
+def test_normalize_run_metrics_uses_the_domain_name() -> None:
+    assert normalize_run_metrics({"auc": 0.8, "loss": 1.0}) == {"clean_auc": 0.8, "loss": 1.0}
+    assert normalize_run_metrics({"loss": 1.0}) == {"loss": 1.0}
+    with pytest.raises(ValueError, match="clean_auc"):
+        normalize_run_metrics({"auc": 0.8, "clean_auc": 0.7})
+
+
+def test_parse_condition_plan_accepts_a_path_or_a_chain() -> None:
+    assert parse_condition_plan("configs/c0_synthetic.yaml") == ConditionPlan(
+        train=Path("configs/c0_synthetic.yaml")
+    )
+    assert parse_condition_plan(
+        {
+            "train": "configs/c0_synthetic.yaml",
+            "c1": "configs/c1_synthetic.yaml",
+            "attack": "configs/attacks/fgsm.yaml",
+        }
+    ) == ConditionPlan(
+        train=Path("configs/c0_synthetic.yaml"),
+        c1=Path("configs/c1_synthetic.yaml"),
+        attack=Path("configs/attacks/fgsm.yaml"),
+    )
+
+
+def test_parse_condition_plan_is_fail_closed() -> None:
+    with pytest.raises(ValueError, match="train"):
+        parse_condition_plan({"c1": "configs/c1_synthetic.yaml"})
+    with pytest.raises(ValueError, match="juntos"):
+        parse_condition_plan({"train": "a.yaml", "c1": "b.yaml"})
+    with pytest.raises(ValueError, match="desconocid"):
+        parse_condition_plan({"train": "a.yaml", "extra": "b.yaml"})
+    with pytest.raises(ValueError, match=r"ruta|mapeo"):
+        parse_condition_plan(7)
 
 
 def _write_run(

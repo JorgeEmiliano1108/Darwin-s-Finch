@@ -120,6 +120,89 @@ def test_run_matrix_plans_without_executing_and_rejects_a_bad_matrix(tmp_path: P
     assert "seeds" in invalid.stderr
 
 
+def test_run_matrix_plans_a_c1_chain(tmp_path: Path) -> None:
+    matrix = {
+        "output_dir": "results/matrix/EXP-PLAN-CHAIN",
+        "conditions": {
+            "C0": str(CONFIG),
+            "C1.0": {
+                "train": str(CONFIG),
+                "c1": str(C1_CONFIG),
+                "attack": str(ATTACK_CONFIG),
+            },
+        },
+        "seeds": [1],
+        "folds": [0],
+    }
+    path = tmp_path / "matrix.yaml"
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+
+    planned = _run_tool("09_run_matrix.py", tmp_path, ["--matrix", str(path)])
+    assert planned.returncode == 0, planned.stderr
+    plan = json.loads(
+        (tmp_path / "results" / "matrix" / "EXP-PLAN-CHAIN" / "plan.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert plan["conditions"] == ["C0", "C1.0"]
+    assert plan["n_trials"] == 2
+
+    matrix["conditions"]["C1.0"] = {"train": str(CONFIG), "c1": str(C1_CONFIG)}
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+    invalid = _run_tool("09_run_matrix.py", tmp_path, ["--matrix", str(path)])
+    assert invalid.returncode != 0
+    assert "juntos" in invalid.stderr
+
+
+def test_run_matrix_rejects_a_c1_trial_that_fails_the_sanity_gate(tmp_path: Path) -> None:
+    prepare = _run("01_prepare_data.py", tmp_path)
+    assert prepare.returncode == 0, prepare.stderr
+
+    splits = tmp_path / "data" / "splits_synthetic"
+    fold_dir = splits / "folds" / "fold_0"
+    fold_dir.mkdir(parents=True)
+    for name in ("train.parquet", "val.parquet", "test.parquet", "manifest.json"):
+        (fold_dir / name).symlink_to(splits / name)
+
+    matrix = {
+        "output_dir": "results/matrix/EXP-CHAIN",
+        "budget_gpu_hours": 10,
+        "reference_epsilon": 0.01,
+        "folds_dir": "data/splits_synthetic/folds",
+        "conditions": {
+            "C1.0": {
+                "train": str(CONFIG),
+                "c1": str(C1_CONFIG),
+                "attack": str(ATTACK_CONFIG),
+            }
+        },
+        "seeds": [1],
+        "folds": [0],
+    }
+    path = tmp_path / "matrix.yaml"
+    path.write_text(yaml.safe_dump(matrix), encoding="utf-8")
+
+    executed = _run_tool(
+        "09_run_matrix.py",
+        tmp_path,
+        ["--matrix", str(path), "--execute", "--timeout-seconds", "1800"],
+    )
+    assert executed.returncode != 0
+    assert "sanidad" in executed.stderr
+
+    matrix_dir = tmp_path / "results" / "matrix" / "EXP-CHAIN"
+    assert not (matrix_dir / "trials" / "C1.0-S01-F00.json").exists()
+    assert not (matrix_dir / "aggregates.json").exists()
+
+    # The four steps ran: the gate, not a wiring error, is what stops the trial.
+    for artifact in (
+        "results/runs/EXP-SYNTHETIC-001-S01-F00/run_manifest.json",
+        "results/runs/EXP-C1-SYNTHETIC-S01-F00/run_manifest.json",
+        "results/adversarial/attack_runs/EXP-SYNTHETIC-FGSM-S01-F00.json",
+    ):
+        assert (tmp_path / artifact).exists(), artifact
+
+
 def test_run_matrix_execute_failure_writes_no_aggregates(tmp_path: Path) -> None:
     matrix = {
         "output_dir": "results/matrix/EXP-FAIL",
