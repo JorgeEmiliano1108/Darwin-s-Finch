@@ -1145,10 +1145,11 @@ def load_splits(cfg: DataConfig) -> dict[str, pd.DataFrame]:
             f"se esperaba {_SPLIT_SCHEMA_VERSION}. Regenera los artefactos con "
             "scripts/01_prepare_data.py."
         )
-    if manifest.get("seed") != cfg.seed:
+    expected_seed = cfg.split_seed if cfg.split_seed is not None else cfg.seed
+    if manifest.get("seed") != expected_seed:
         raise ValueError(
-            f"Los splits se generaron con seed={manifest.get('seed')} y la config usa "
-            f"seed={cfg.seed}"
+            f"Los splits se generaron con seed={manifest.get('seed')} y la config espera "
+            f"seed={expected_seed}"
         )
 
     grouping = manifest.get("grouping")

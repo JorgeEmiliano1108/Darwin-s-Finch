@@ -352,6 +352,20 @@ def test_prepare_splits_is_deterministic_for_a_seed(tmp_path: Path) -> None:
         assert first[name]["record_id"].tolist() == second[name]["record_id"].tolist()
 
 
+def test_load_splits_accepts_the_split_seed_of_the_artifacts(tmp_path: Path) -> None:
+    df = make_synthetic_df(n_guides=20, records_per_guide=5)
+    cfg = make_data_config(tmp_path)
+    prepare_splits(df, cfg)
+
+    trial = make_data_config(tmp_path, seed=cfg.seed + 1, split_seed=cfg.seed)
+    assert set(load_splits(trial)) == {"train", "val", "test"}
+
+    with pytest.raises(ValueError, match="seed"):
+        load_splits(make_data_config(tmp_path, seed=cfg.seed + 1))
+    with pytest.raises(ValueError, match="seed"):
+        load_splits(make_data_config(tmp_path, seed=cfg.seed + 1, split_seed=cfg.seed + 1))
+
+
 def test_prepare_splits_manifest_has_hashes_and_counts(tmp_path: Path) -> None:
     df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)

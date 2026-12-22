@@ -63,6 +63,7 @@ class DataConfig:
     max_length: int = 128
     batch_size: int = 32
     seed: int = 42
+    split_seed: int | None = None
     train_ratio: float = 0.8
     val_ratio: float = 0.1
     test_ratio: float = 0.1
@@ -93,6 +94,12 @@ class DataConfig:
             raise ValueError("batch_size debe ser mayor que 0")
         if self.seed < 0:
             raise ValueError("seed debe ser mayor o igual que 0")
+        if self.split_seed is not None and (
+            isinstance(self.split_seed, bool)
+            or not isinstance(self.split_seed, int)
+            or self.split_seed < 0
+        ):
+            raise ValueError("split_seed debe ser un entero mayor o igual que 0 o None")
         if self.num_workers < 0:
             raise ValueError("num_workers debe ser mayor o igual que 0")
         if self.train_ratio <= 0 or self.val_ratio <= 0 or self.test_ratio <= 0:
