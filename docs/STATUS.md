@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-21 (suite sobre el checkpoint real, ADR-0025).
+> Última actualización: 2026-12-22 (homeóstasis determinista, ADR-0026).
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline sintético corre de
 > extremo a extremo con los scripts 01→13 y la suite usa siempre el checkpoint
@@ -39,7 +39,7 @@
 | `Model` | `src/darwin_ann/model.py` | Implementado: `build_c0`, `load_c0`, `predict_logits`; reexporta `evaluate`; `finetune_c0` delega |
 | `Training` | `src/darwin_ann/training.py` | Implementado: bucle de entrenamiento, checkpoint, artefactos del run, adversarial FGSM/PGD/FreeLB/ADFAR y SAM |
 | `Attack` | `src/darwin_ann/attack.py` | Implementado: `AttackContext`, FGSM, PGD, discreto factible, caché y manifiesto de ataques |
-| `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad, máscaras y homeóstasis opcional |
+| `Plasticity` | `src/darwin_ann/plasticity.py` | Implementado: pruning global, `MaskedLinear`, diversidad, máscaras y homeóstasis opcional con estadísticas congeladas en evaluación (ADR-0026) |
 | `C1` | `src/darwin_ann/c1.py` | Implementado: `build_c1_experiment`, `load_c1`, sidecars de procedencia |
 | `Provenance` | `src/darwin_ann/provenance.py` | Implementado: verificación fail-closed de runs, ataques y checkpoints C1 |
 | `Adversarial eval` | `src/darwin_ann/adversarial_eval.py` | Implementado: C1 evalúa los artefactos C0 sin reatacar |
@@ -397,6 +397,49 @@ vive en `TASK.md`; aquí no se repite.
   en disco real: los checkpoints de prueba agotan un tmpfs pequeño.
 - CI ejecuta la suite completa con caché de HuggingFace y timeout de 60 min;
   se retira el workflow `slow` y el marcador homónimo.
+
+## Mantenimiento 2026-12-22 (T-708: homeóstasis determinista)
+
+- **Bug diagnosticado (`diagnose`).** Los hooks de homeóstasis normalizaban cada
+  salida de LayerNorm con la media y varianza del batch actual también en
+  evaluación. Con los pesos de `EXP-C1.1-REAL-TRACE`, la AUC de test limpia era
+  0.5311 en batch 32, 0.5212 en 64, 0.5165 en 8 y 0.6170 con el cargador
+  barajado; los mismos pesos sin hooks son estables en 0.7995 (Δlogit máximo
+  5e-6). Las métricas publicadas de C1.1 dependían del orden de evaluación.
+- **Arreglo (TDD, ADR-0026).** En entrenamiento el hook mantiene el
+  comportamiento (estadísticas del batch) y acumula estadísticas de ejecución en
+  buffers registrados (`_homeostasis_mean_{i}`, `_homeostasis_variance_{i}`,
+  `_homeostasis_count_{i}`) con la fórmula paralela de media/varianza. En
+  evaluación usa esas estadísticas congeladas. Los buffers forman parte del
+  `state_dict`, así que viajan en `pytorch_model.bin` y quedan cubiertos por el
+  hash de pesos; `load_c1` aplica los hooks antes de cargar y un checkpoint sin
+  buffers falla cerrado. Pruebas nuevas: invariancia de logits al batch
+  (`atol=1e-5`), actualización solo en modo entrenamiento y roundtrip del estado.
+- **C1.1-V2 (`EXP-C1.1-REAL-TRACE-V2`, 6m32s, RSS 5.5 GB).** AUC limpia
+  0.6424, idéntica en `metrics.json` y `metrics_report` (antes discrepaban),
+  ΔAUC FGSM 0.1223 con `adv_auc` 0.5201, `sanity_passed=true` (umbral 0.55).
+  C1.2 sobre V2: 0.6424/0.1222 (TTA selectivo sin efecto). C1.3 ensemble
+  C0+C1.0+V2: 0.7248/0.0550. Ninguna variante supera a C0 (0.8189/0.0386):
+  H1/H2 siguen sin apoyo a escala tracer y `N/E` para la matriz. El artifact
+  anterior se conserva como evidencia histórica y no debe citarse.
+- **Eje de estadísticas comparado.** Con los mismos pesos: per-example 0.4084,
+  per-position 0.3855/0.4859, per-hidden 0.4245 y batch+seq 0.4910/0.4718 frente
+  a 0.7995 sin hooks. La renormalización post-afín daña al clasificador, no el
+  eje elegido; se documenta como resultado negativo de DP3 en inferencia.
+- **Verificación.** Suite completa: **444 pruebas**, cobertura **88.86 %**,
+  14 min 23 s, RSS pico 6.3 GB, `ruff check` y `ruff format --check` limpios;
+  tracking `--check` en exit 0.
+- **SAM medido (`EXP-SAM-TIMING`).** Una época completa sin AMP: 14m32.76s de
+  pared (872.8 s/época, 3.2× C0), RSS 3.3 GB, AUC limpia 0.6721 y val AUC
+  0.4664 (el preflight no es una celda de matriz). El presupuesto medido
+  C0 + RobustSAM para 10 semillas × fold 0 suma 15.92 GPU-h de 80, con
+  AdvTrain/FreeLB/ADFAR aún por medir.
+- **Manifiestos heredados.** `metrics_report` reconstruía `ModelConfig(**payload)`
+  desde el manifiesto; los runs anteriores a ADR-0025 aún declaran `use_mock`,
+  `mock_vocab_size` y `mock_hidden_size`, y fallaban con `TypeError`.
+  `config.model` ahora se interpreta con `model_config_from_payload`, que ignora
+  solo esos campos retirados y rechaza cualquier otro desconocido (prueba de
+  contrato). El ensemble C1.3 pudo volver a ejecutarse.
 
 ## Verificación
 
