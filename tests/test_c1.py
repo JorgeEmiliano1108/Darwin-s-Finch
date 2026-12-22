@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
 import torch
 
 from darwin_ann.c1 import build_c1_experiment, load_c1
-from darwin_ann.config import ModelConfig, PlasticityConfig, TrainConfig
-from darwin_ann.model import build_c0, predict_logits
+from darwin_ann.config import PlasticityConfig, TrainConfig
+from darwin_ann.model import predict_logits
 from darwin_ann.plasticity import MaskedLinear, load_masks
 from darwin_ann.provenance import ProvenanceError
 from darwin_ann.runs import sha256_path
-from tests.support import make_loaders
+from tests.support import encode, make_loaders
 
 
 def _train_config(tmp_path: Path, exp_id: str = "c1-run", **overrides: object) -> TrainConfig:
@@ -24,7 +26,7 @@ def _train_config(tmp_path: Path, exp_id: str = "c1-run", **overrides: object) -
         "exp_id": exp_id,
         "epochs": 1,
         "patience": 2,
-        "lr": 1e-3,
+        "lr": 5e-5,
         "use_amp": False,
     }
     values.update(overrides)
@@ -43,11 +45,6 @@ def _plasticity(**overrides: object) -> PlasticityConfig:
     return PlasticityConfig(**values)  # type: ignore[arg-type]
 
 
-def _mock_model() -> torch.nn.Module:
-    torch.manual_seed(7)
-    return build_c0(ModelConfig(use_mock=True, num_labels=2))
-
-
 def _build(
     tmp_path: Path,
     model: torch.nn.Module,
@@ -56,7 +53,7 @@ def _build(
     *,
     source_weights_sha256: str = "a" * 64,
 ):
-    loaders = make_loaders(tmp_path)
+    loaders = make_loaders(tmp_path, records_per_guide=2)
     return build_c1_experiment(
         model,
         loaders["train"],
@@ -69,9 +66,19 @@ def _build(
     )
 
 
-def test_c1_without_recovery_writes_masks_and_manifest(tmp_path: Path) -> None:
-    model = _mock_model()
-    before = {name: value.clone() for name, value in model.state_dict().items()}
+def _state_digest(model: torch.nn.Module) -> str:
+    """Hash every parameter buffer without cloning the whole state dict."""
+
+    digest = hashlib.sha256()
+    for name, tensor in model.state_dict().items():
+        digest.update(name.encode("utf-8"))
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def test_c1_without_recovery_writes_masks_and_manifest(tmp_path: Path, real_model) -> None:
+    model = real_model
+    before = _state_digest(model)
 
     result = _build(tmp_path, model, _train_config(tmp_path), _plasticity())
 
@@ -88,8 +95,8 @@ def test_c1_without_recovery_writes_masks_and_manifest(tmp_path: Path) -> None:
     plasticity = json.loads((weights_directory / "plasticity.json").read_text(encoding="utf-8"))
     assert plasticity["source_exp_id"] == "EXP-C0-SOURCE"
     assert plasticity["source_weights_sha256"] == "a" * 64
-    assert plasticity["n_pruned"] == 64
-    assert plasticity["n_eligible"] == 256
+    assert plasticity["n_eligible"] > 0
+    assert plasticity["n_pruned"] == math.floor(0.25 * plasticity["n_eligible"])
     assert plasticity["pruning_masks_sha256"] == sha256_path(weights_directory / "pruning_masks.pt")
     assert plasticity["diversity_masks_sha256"] == sha256_path(
         weights_directory / "diversity_masks.pt"
@@ -104,32 +111,42 @@ def test_c1_without_recovery_writes_masks_and_manifest(tmp_path: Path) -> None:
     assert manifest["metrics"] == result.metrics
     assert not (weights_directory / "run_manifest.json").exists()
 
-    assert isinstance(result.c1.model.encoder, MaskedLinear)
-    for name, value in before.items():
-        assert torch.equal(model.state_dict()[name], value)
+    assert any(isinstance(module, MaskedLinear) for module in result.c1.model.modules())
+    assert _state_digest(model) == before
 
 
-def test_load_c1_roundtrip_reproduces_logits(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+def test_load_c1_roundtrip_reproduces_logits(
+    tmp_path: Path, real_model, real_tokenizer, model_config
+) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
     weights_directory = result.weights_directory
 
-    loaded = load_c1(ModelConfig(use_mock=True, num_labels=2), weights_directory)
+    loaded = load_c1(model_config, weights_directory)
 
-    assert isinstance(loaded.encoder, MaskedLinear)
-    effective = load_masks(weights_directory / "diversity_masks.pt")["encoder"]
-    assert torch.equal(loaded.encoder.mask, effective)
+    saved = load_masks(weights_directory / "diversity_masks.pt")
+    masks = {
+        name: module.mask
+        for name, module in loaded.named_modules()
+        if isinstance(module, MaskedLinear)
+    }
+    assert masks.keys() == saved.keys()
+    for name, mask in masks.items():
+        assert torch.equal(mask, saved[name])
 
-    input_ids = torch.randint(1, 5, (6, 16))
-    attention_mask = torch.ones_like(input_ids)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT"] * 6, max_length=16)
+    input_ids = encoded["input_ids"]
+    attention_mask = encoded["attention_mask"]
     expected = predict_logits(result.c1.model, input_ids, attention_mask)
     actual = predict_logits(loaded, input_ids, attention_mask)
     assert torch.allclose(expected, actual, atol=1e-6)
 
 
-def test_load_c1_roundtrip_preserves_homeostasis(tmp_path: Path) -> None:
+def test_load_c1_roundtrip_preserves_homeostasis(
+    tmp_path: Path, real_model, real_tokenizer, model_config
+) -> None:
     result = _build(
         tmp_path,
-        _mock_model(),
+        real_model,
         _train_config(tmp_path),
         _plasticity(homeostasis=True, homeostasis_coefficient=0.5),
     )
@@ -138,38 +155,41 @@ def test_load_c1_roundtrip_preserves_homeostasis(tmp_path: Path) -> None:
     assert payload["homeostasis"] is True
     assert payload["homeostasis_coefficient"] == 0.5
 
-    loaded = load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
-    input_ids = torch.randint(1, 5, (6, 16))
-    attention_mask = torch.ones_like(input_ids)
+    loaded = load_c1(model_config, result.weights_directory)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT"] * 6, max_length=16)
+    input_ids = encoded["input_ids"]
+    attention_mask = encoded["attention_mask"]
     expected = predict_logits(result.c1.model, input_ids, attention_mask)
     actual = predict_logits(loaded, input_ids, attention_mask)
     assert torch.allclose(expected, actual, atol=1e-6)
 
 
-def test_load_c1_rejects_a_missing_sidecar(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+def test_load_c1_rejects_a_missing_sidecar(tmp_path: Path, real_model, model_config) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
     (result.weights_directory / "plasticity.json").unlink()
 
     with pytest.raises(ProvenanceError) as exc:
-        load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
+        load_c1(model_config, result.weights_directory)
 
     assert exc.value.code == "missing_c1_sidecar"
 
 
-def test_load_c1_rejects_a_tampered_mask(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+def test_load_c1_rejects_a_tampered_mask(tmp_path: Path, real_model, model_config) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
     (result.weights_directory / "pruning_masks.pt").write_bytes(b"not-a-mask")
 
     with pytest.raises(ProvenanceError) as exc:
-        load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
+        load_c1(model_config, result.weights_directory)
 
     assert exc.value.code == "c1_mask_hash_mismatch"
 
 
-def test_load_c1_rejects_missing_or_corrupt_weights(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+def test_load_c1_rejects_missing_or_corrupt_weights(
+    tmp_path: Path, real_model, model_config
+) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
     checkpoint = result.weights_directory / "pytorch_model.bin"
-    cfg = ModelConfig(use_mock=True, num_labels=2)
+    cfg = model_config
 
     checkpoint.unlink()
     with pytest.raises(ProvenanceError) as missing:
@@ -182,8 +202,10 @@ def test_load_c1_rejects_missing_or_corrupt_weights(tmp_path: Path) -> None:
     assert corrupt.value.code == "invalid_c1_weights"
 
 
-def test_load_c1_rejects_diversity_outside_pruning(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
+def test_load_c1_rejects_diversity_outside_pruning(
+    tmp_path: Path, real_model, model_config
+) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
     weights = result.weights_directory
     pruning = load_masks(weights / "pruning_masks.pt")
     diversity = load_masks(weights / "diversity_masks.pt")
@@ -199,14 +221,16 @@ def test_load_c1_rejects_diversity_outside_pruning(tmp_path: Path) -> None:
     sidecar_path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ProvenanceError) as exc:
-        load_c1(ModelConfig(use_mock=True, num_labels=2), weights)
+        load_c1(model_config, weights)
 
     assert exc.value.code == "c1_diversity_exceeds_pruning"
 
 
-def test_load_c1_rejects_a_source_identity_mismatch(tmp_path: Path) -> None:
-    result = _build(tmp_path, _mock_model(), _train_config(tmp_path), _plasticity())
-    cfg = ModelConfig(use_mock=True, num_labels=2)
+def test_load_c1_rejects_a_source_identity_mismatch(
+    tmp_path: Path, real_model, model_config
+) -> None:
+    result = _build(tmp_path, real_model, _train_config(tmp_path), _plasticity())
+    cfg = model_config
 
     with pytest.raises(ProvenanceError) as exp_exc:
         load_c1(cfg, result.weights_directory, expected_source_exp_id="EXP-OTHER")
@@ -224,21 +248,23 @@ def test_load_c1_rejects_a_source_identity_mismatch(tmp_path: Path) -> None:
     )
 
 
-def test_c1_requires_a_source_weights_hash(tmp_path: Path) -> None:
+def test_c1_requires_a_source_weights_hash(tmp_path: Path, real_model) -> None:
     with pytest.raises(ValueError, match="SHA-256"):
         _build(
             tmp_path,
-            _mock_model(),
+            real_model,
             _train_config(tmp_path),
             _plasticity(),
             source_weights_sha256="not-a-hash",
         )
 
 
-def test_c1_recovery_writes_history_and_keeps_masks(tmp_path: Path) -> None:
+def test_c1_recovery_writes_history_and_keeps_masks(
+    tmp_path: Path, real_model, real_tokenizer, model_config
+) -> None:
     result = _build(
         tmp_path,
-        _mock_model(),
+        real_model,
         _train_config(tmp_path),
         _plasticity(recovery_epochs=1),
     )
@@ -257,12 +283,15 @@ def test_c1_recovery_writes_history_and_keeps_masks(tmp_path: Path) -> None:
         map_location="cpu",
         weights_only=True,
     )
-    diversity = load_masks(result.weights_directory / "diversity_masks.pt")["encoder"]
-    assert torch.equal(saved["encoder.mask"], diversity)
+    diversity = load_masks(result.weights_directory / "diversity_masks.pt")
+    assert diversity
+    for name, mask in diversity.items():
+        assert torch.equal(saved[f"{name}.mask"], mask)
 
-    loaded = load_c1(ModelConfig(use_mock=True, num_labels=2), result.weights_directory)
-    input_ids = torch.randint(1, 5, (4, 16))
-    attention_mask = torch.ones_like(input_ids)
+    loaded = load_c1(model_config, result.weights_directory)
+    encoded = encode(real_tokenizer, ["ACGTACGTACGTACGTACGT"] * 4, max_length=16)
+    input_ids = encoded["input_ids"]
+    attention_mask = encoded["attention_mask"]
     assert torch.allclose(
         predict_logits(result.c1.model, input_ids, attention_mask),
         predict_logits(loaded, input_ids, attention_mask),
@@ -270,27 +299,27 @@ def test_c1_recovery_writes_history_and_keeps_masks(tmp_path: Path) -> None:
     )
 
 
-def test_c1_requires_a_source_experiment(tmp_path: Path) -> None:
+def test_c1_requires_a_source_experiment(tmp_path: Path, real_model) -> None:
     with pytest.raises(ValueError, match="source_exp_id"):
         _build(
             tmp_path,
-            _mock_model(),
+            real_model,
             _train_config(tmp_path),
             _plasticity(source_exp_id=None),
         )
 
 
-def test_c1_is_write_once_and_honours_overwrite(tmp_path: Path) -> None:
+def test_c1_is_write_once_and_honours_overwrite(tmp_path: Path, real_model) -> None:
     config = _train_config(tmp_path)
 
-    _build(tmp_path, _mock_model(), config, _plasticity())
+    _build(tmp_path, real_model, config, _plasticity())
 
     with pytest.raises(FileExistsError, match="ya existe"):
-        _build(tmp_path, _mock_model(), config, _plasticity())
+        _build(tmp_path, real_model, config, _plasticity())
 
     _build(
         tmp_path,
-        _mock_model(),
+        real_model,
         _train_config(tmp_path, overwrite=True),
         _plasticity(),
     )

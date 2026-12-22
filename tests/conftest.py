@@ -8,6 +8,7 @@ while every test that needs a classifier builds a fresh instance (about
 
 from __future__ import annotations
 
+import gc
 import os
 
 os.environ.setdefault("MPLBACKEND", "Agg")
@@ -22,6 +23,19 @@ import torch
 from darwin_ann.config import ModelConfig
 from darwin_ann.model import build_c0
 from darwin_ann.tokenization import build_tokenizer, token_space_for
+
+
+@pytest.fixture(autouse=True)
+def _release_model_memory():
+    """Collect each real model as soon as its test ends.
+
+    A 117 M-parameter checkpoint plus masks and optimizer state is large, so
+    waiting for the cyclic collector to reclaim it would stack several models
+    in memory.
+    """
+
+    yield
+    gc.collect()
 
 
 @pytest.fixture(scope="session")
