@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from darwin_ann.config import AppConfig, ModelConfig, load_config, validate_exp_id
+from darwin_ann.config import (
+    AppConfig,
+    ModelConfig,
+    load_config,
+    model_config_from_payload,
+    validate_exp_id,
+)
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -221,3 +227,26 @@ def test_missing_required_section_is_reported(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="training"):
         load_config(path)
+
+
+def test_model_config_from_payload_ignores_retired_mock_fields() -> None:
+    payload = {
+        "model_id": "zhihan1996/DNABERT-2-117M",
+        "revision": "7bce263b15377fc15361f52cfab88f8b586abda0",
+        "num_labels": 2,
+        "dropout": 0.1,
+        "freeze_embeddings": False,
+        "use_mock": False,
+        "mock_vocab_size": 32,
+        "mock_hidden_size": 16,
+    }
+
+    cfg = model_config_from_payload(payload)
+
+    assert cfg.revision == payload["revision"]
+    assert cfg.num_labels == 2
+
+
+def test_model_config_from_payload_rejects_unknown_fields() -> None:
+    with pytest.raises(ValueError, match="desconocidos"):
+        model_config_from_payload({"num_labels": 2, "misterio": 1})

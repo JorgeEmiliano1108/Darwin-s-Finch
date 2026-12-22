@@ -29,7 +29,7 @@ from darwin_ann.adversarial_eval import (
     evaluate_on_c0_attacks,
 )
 from darwin_ann.c1 import load_c1
-from darwin_ann.config import DataConfig, ModelConfig
+from darwin_ann.config import DataConfig, model_config_from_payload
 from darwin_ann.data import build_dataloaders, load_splits
 from darwin_ann.metrics import (
     bootstrap_attack_intervals,
@@ -200,7 +200,7 @@ def _reference_loader(member: _Member) -> Any:
     if not isinstance(data_payload, dict) or not isinstance(model_payload, dict):
         raise ValueError("El run manifest no declara config.data/model para ajustar el detector")
     data_cfg = DataConfig(**data_payload)
-    tokenizer = build_tokenizer(ModelConfig(**model_payload))
+    tokenizer = build_tokenizer(model_config_from_payload(model_payload))
     loaders = build_dataloaders(load_splits(data_cfg), tokenizer, data_cfg)
     return loaders["val"]
 
@@ -683,7 +683,7 @@ def _load_model(
     model_payload = manifest.get("config", {}).get("model")
     if not isinstance(model_payload, dict):
         raise ValueError("El run manifest no declara config.model")
-    model_cfg = ModelConfig(**model_payload)
+    model_cfg = model_config_from_payload(model_payload)
     if is_c1:
         return load_c1(
             model_cfg,

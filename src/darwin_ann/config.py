@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -153,6 +154,26 @@ class ModelConfig:
             raise ValueError("num_labels debe ser al menos 2")
         if not 0.0 <= self.dropout < 1.0:
             raise ValueError("dropout debe estar en [0, 1)")
+
+
+_LEGACY_MODEL_FIELDS = frozenset({"use_mock", "mock_vocab_size", "mock_hidden_size"})
+
+
+def model_config_from_payload(payload: Mapping[str, object]) -> ModelConfig:
+    """Build a ``ModelConfig`` from a run-manifest payload.
+
+    Manifests written before ADR-0025 still carry the retired mock fields;
+    those are ignored. Any other unknown field is an error, so a corrupted
+    manifest still fails closed instead of being silently reinterpreted.
+    """
+
+    if not isinstance(payload, Mapping):
+        raise ValueError("config.model debe ser un mapeo")
+    known = {item.name for item in fields(ModelConfig)}
+    unknown = set(payload) - known - _LEGACY_MODEL_FIELDS
+    if unknown:
+        raise ValueError(f"Campos de modelo desconocidos: {sorted(unknown)}")
+    return ModelConfig(**{key: value for key, value in payload.items() if key in known})
 
 
 @dataclass(frozen=True)
