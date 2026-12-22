@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
+from torch import nn
 
 from darwin_ann.attack import (
     AttackContext,
@@ -20,9 +22,8 @@ from darwin_ann.attack import (
     run_fgsm_attack,
     run_pgd_attack,
 )
-from darwin_ann.config import ModelConfig
-from darwin_ann.model import build_c0
-from darwin_ann.tokenization import CharTokenizer, token_space_for
+from darwin_ann.tokenization import TokenSpace
+from tests.support import encode
 
 SEQUENCES = (
     "ACGTACGTACGTACGTACGTACGT",
@@ -30,8 +31,8 @@ SEQUENCES = (
 )
 
 
-def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
-    encodings = tokenizer(list(SEQUENCES), max_length=max_length, padding="max_length")
+def _loader(tokenizer: Any, *, max_length: int = 30) -> list[dict[str, torch.Tensor]]:
+    encodings = encode(tokenizer, list(SEQUENCES), max_length=max_length)
     return [
         {
             "input_ids": encodings["input_ids"],
@@ -45,6 +46,8 @@ def _loader(tokenizer: CharTokenizer, *, max_length: int = 30) -> list[dict[str,
 
 def _context(
     tmp_path: Path,
+    model: nn.Module,
+    token_space: TokenSpace,
     *,
     model_hash: str = "model-hash",
     split_hash: str = "split-hash",
@@ -52,11 +55,10 @@ def _context(
     results_dir: Path | None = None,
     exp_id: str = "EXP-TEST",
 ) -> AttackContext:
-    tokenizer = CharTokenizer()
     torch.manual_seed(0)
     return AttackContext(
-        model=build_c0(ModelConfig(use_mock=True)),
-        token_space=token_space_for(tokenizer),
+        model=model,
+        token_space=token_space,
         model_hash=model_hash,
         split_hash=split_hash,
         max_length=max_length,
@@ -74,11 +76,11 @@ def test_l0_budget_rounds_down_but_never_below_one() -> None:
     assert l0_budget(0.10, 0) == 0
 
 
-def test_attack_context_is_test_split_only() -> None:
+def test_attack_context_is_test_split_only(real_model, real_token_space) -> None:
     with pytest.raises(ValueError, match="split 'test'"):
         AttackContext(
-            model=build_c0(ModelConfig(use_mock=True)),
-            token_space=token_space_for(CharTokenizer()),
+            model=real_model,
+            token_space=real_token_space,
             model_hash="m",
             split_hash="s",
             max_length=30,
@@ -86,9 +88,11 @@ def test_attack_context_is_test_split_only() -> None:
         )
 
 
-def test_fgsm_returns_typed_result_and_respects_the_l0_budget(tmp_path: Path) -> None:
-    context = _context(tmp_path)
-    result = run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=7)
+def test_fgsm_returns_typed_result_and_respects_the_l0_budget(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
+    result = run_fgsm_attack(_loader(real_tokenizer), context, epsilon=0.10, seed=7)
 
     assert result.attack == "fgsm"
     assert result.iterations == 1
@@ -102,12 +106,6 @@ def test_fgsm_returns_typed_result_and_respects_the_l0_budget(tmp_path: Path) ->
 
     token_space = context.token_space
     candidates = torch.tensor(token_space.candidate_ids)
-    specials = {
-        token_space.pad_token_id,
-        token_space.cls_token_id,
-        token_space.sep_token_id,
-        token_space.unk_token_id,
-    }
 
     changed = result.adv_input_ids != result.clean_input_ids
     eligible = result.attention_mask.bool() & torch.isin(result.clean_input_ids, candidates)
@@ -119,37 +117,53 @@ def test_fgsm_returns_typed_result_and_respects_the_l0_budget(tmp_path: Path) ->
         for position in range(result.adv_input_ids.shape[1]):
             before = int(result.clean_input_ids[row, position])
             after = int(result.adv_input_ids[row, position])
-            if before in specials:
+            if token_space.is_special(before):
                 assert after == before
             if after != before:
                 assert after in token_space.candidate_ids
 
 
-def test_fgsm_preserves_gaps_and_never_touches_specials(tmp_path: Path) -> None:
-    context = _context(tmp_path)
-    result = run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=3)
+def test_fgsm_preserves_specials_and_unknown_tokens(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
+    result = run_fgsm_attack(_loader(real_tokenizer), context, epsilon=0.10, seed=3)
 
-    gap_id = context.token_space.token_id("-")
-    gap_positions = result.clean_input_ids == gap_id
-    assert bool(gap_positions.any())
-    assert torch.equal(
-        result.adv_input_ids[gap_positions],
-        result.clean_input_ids[gap_positions],
+    token_space = context.token_space
+    specials = torch.tensor(
+        [token_space.is_special(int(token)) for token in result.clean_input_ids.flatten()]
+    ).reshape(result.clean_input_ids.shape)
+    # The gap in the second sequence tokenizes as [UNK], a special token.
+    assert bool(specials.any())
+    assert torch.equal(result.adv_input_ids[specials], result.clean_input_ids[specials])
+
+
+def test_fgsm_is_deterministic(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    first = run_fgsm_attack(
+        _loader(tokenizer),
+        _context(tmp_path / "a", real_model, real_token_space),
+        epsilon=0.10,
+        seed=11,
     )
-
-
-def test_fgsm_is_deterministic(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    first = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "a"), epsilon=0.10, seed=11)
-    second = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "b"), epsilon=0.10, seed=11)
+    second = run_fgsm_attack(
+        _loader(tokenizer),
+        _context(tmp_path / "b", real_model, real_token_space),
+        epsilon=0.10,
+        seed=11,
+    )
 
     assert torch.equal(first.adv_input_ids, second.adv_input_ids)
     assert torch.equal(first.adv_logits, second.adv_logits)
 
 
-def test_fgsm_cache_is_write_once_and_reused(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    context = _context(tmp_path)
+def test_fgsm_cache_is_write_once_and_reused(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    context = _context(tmp_path, real_model, real_token_space)
     first = run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
 
     artifact = context.results_dir / f"{first.cache_key}.pt"
@@ -168,15 +182,17 @@ def test_fgsm_cache_is_write_once_and_reused(tmp_path: Path) -> None:
     assert torch.equal(first.adv_logits, second.adv_logits)
 
 
-def test_cache_key_covers_provenance_and_attack_matrix(tmp_path: Path) -> None:
-    base = _context(tmp_path)
+def test_cache_key_covers_provenance_and_attack_matrix(
+    tmp_path: Path, real_model, real_token_space
+) -> None:
+    base = _context(tmp_path, real_model, real_token_space)
     key = attack_cache_key(base, attack="fgsm", epsilon=0.10, iterations=1, seed=1)
 
     assert key == attack_cache_key(base, attack="fgsm", epsilon=0.10, iterations=1, seed=1)
     for other in (
-        _context(tmp_path, model_hash="other"),
-        _context(tmp_path, split_hash="other"),
-        _context(tmp_path, max_length=31),
+        _context(tmp_path, real_model, real_token_space, model_hash="other"),
+        _context(tmp_path, real_model, real_token_space, split_hash="other"),
+        _context(tmp_path, real_model, real_token_space, max_length=31),
     ):
         assert attack_cache_key(other, attack="fgsm", epsilon=0.10, iterations=1, seed=1) != key
     assert attack_cache_key(base, attack="fgsm", epsilon=0.05, iterations=1, seed=1) != key
@@ -184,19 +200,23 @@ def test_cache_key_covers_provenance_and_attack_matrix(tmp_path: Path) -> None:
     assert attack_cache_key(base, attack="pgd", epsilon=0.10, iterations=2, seed=1) != key
 
 
-def test_cache_is_shared_across_exp_ids(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    first_context = _context(tmp_path, exp_id="EXP-A")
+def test_cache_is_shared_across_exp_ids(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    first_context = _context(tmp_path, real_model, real_token_space, exp_id="EXP-A")
     run_fgsm_attack(_loader(tokenizer), first_context, epsilon=0.10, seed=5)
 
-    second_context = _context(tmp_path, exp_id="EXP-B")
+    second_context = _context(tmp_path, real_model, real_token_space, exp_id="EXP-B")
     reused = run_fgsm_attack(_loader(tokenizer), second_context, epsilon=0.10, seed=5)
     assert reused.from_cache is True
 
 
-def test_tampered_cache_is_rejected(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    context = _context(tmp_path)
+def test_tampered_cache_is_rejected(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    context = _context(tmp_path, real_model, real_token_space)
     result = run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
 
     artifact = context.results_dir / f"{result.cache_key}.pt"
@@ -206,20 +226,24 @@ def test_tampered_cache_is_rejected(tmp_path: Path) -> None:
         run_fgsm_attack(_loader(tokenizer), context, epsilon=0.10, seed=5)
 
 
-def test_incomplete_cache_is_rejected(tmp_path: Path) -> None:
-    context = _context(tmp_path)
+def test_incomplete_cache_is_rejected(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
     key = attack_cache_key(context, attack="fgsm", epsilon=0.10, iterations=1, seed=5)
     context.results_dir.mkdir(parents=True)
     (context.results_dir / f"{key}.pt").write_bytes(b"orphan")
 
     with pytest.raises(ValueError, match="incompleta"):
-        run_fgsm_attack(_loader(CharTokenizer()), context, epsilon=0.10, seed=5)
+        run_fgsm_attack(_loader(real_tokenizer), context, epsilon=0.10, seed=5)
 
 
-def test_pgd_is_deterministic_and_stays_in_the_l0_ball(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    first_context = _context(tmp_path / "a")
-    second_context = _context(tmp_path / "b")
+def test_pgd_is_deterministic_and_stays_in_the_l0_ball(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    first_context = _context(tmp_path / "a", real_model, real_token_space)
+    second_context = _context(tmp_path / "b", real_model, real_token_space)
     first = run_pgd_attack(_loader(tokenizer), first_context, epsilon=0.10, iterations=3, seed=9)
     second = run_pgd_attack(_loader(tokenizer), second_context, epsilon=0.10, iterations=3, seed=9)
 
@@ -235,12 +259,19 @@ def test_pgd_is_deterministic_and_stays_in_the_l0_ball(tmp_path: Path) -> None:
         assert int(changed.sum()) <= l0_budget(0.10, int(eligible[row].sum()))
 
 
-def test_pgd_with_one_iteration_matches_fgsm(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
-    fgsm = run_fgsm_attack(_loader(tokenizer), _context(tmp_path / "f"), epsilon=0.10, seed=4)
+def test_pgd_with_one_iteration_matches_fgsm(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
+    fgsm = run_fgsm_attack(
+        _loader(tokenizer),
+        _context(tmp_path / "f", real_model, real_token_space),
+        epsilon=0.10,
+        seed=4,
+    )
     pgd = run_pgd_attack(
         _loader(tokenizer),
-        _context(tmp_path / "p"),
+        _context(tmp_path / "p", real_model, real_token_space),
         epsilon=0.10,
         iterations=1,
         seed=4,
@@ -249,9 +280,11 @@ def test_pgd_with_one_iteration_matches_fgsm(tmp_path: Path) -> None:
     assert torch.equal(fgsm.adv_input_ids, pgd.adv_input_ids)
 
 
-def test_run_attack_rejects_invalid_configurations(tmp_path: Path) -> None:
-    context = _context(tmp_path)
-    loader = _loader(CharTokenizer())
+def test_run_attack_rejects_invalid_configurations(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
+    loader = _loader(real_tokenizer)
 
     with pytest.raises(ValueError, match="iterations"):
         run_attack(loader, context, attack="fgsm", epsilon=0.1, iterations=2, seed=1)
@@ -263,11 +296,13 @@ def test_run_attack_rejects_invalid_configurations(tmp_path: Path) -> None:
         run_pgd_attack(loader, context, epsilon=0.1, iterations=0, seed=1)
 
 
-def test_adversarial_input_ids_respects_the_l0_budget_and_specials() -> None:
-    tokenizer = CharTokenizer()
+def test_adversarial_input_ids_respects_the_l0_budget_and_specials(
+    real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     batch = _loader(tokenizer)[0]
-    model = build_c0(ModelConfig(use_mock=True))
-    token_space = token_space_for(tokenizer)
+    model = real_model
+    token_space = real_token_space
 
     perturbed = adversarial_input_ids(
         model,
@@ -291,11 +326,13 @@ def test_adversarial_input_ids_respects_the_l0_budget_and_specials() -> None:
     assert torch.equal(perturbed[non_candidates], batch["input_ids"][non_candidates])
 
 
-def test_adversarial_input_ids_is_deterministic_and_supports_pgd() -> None:
-    tokenizer = CharTokenizer()
+def test_adversarial_input_ids_is_deterministic_and_supports_pgd(
+    real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     batch = _loader(tokenizer)[0]
-    model = build_c0(ModelConfig(use_mock=True))
-    token_space = token_space_for(tokenizer)
+    model = real_model
+    token_space = real_token_space
 
     first = adversarial_input_ids(
         model,
@@ -323,11 +360,13 @@ def test_adversarial_input_ids_is_deterministic_and_supports_pgd() -> None:
     assert torch.equal(first, second)
 
 
-def test_adversarial_input_ids_rejects_invalid_settings() -> None:
-    tokenizer = CharTokenizer()
+def test_adversarial_input_ids_rejects_invalid_settings(
+    real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     batch = _loader(tokenizer)[0]
-    model = build_c0(ModelConfig(use_mock=True))
-    token_space = token_space_for(tokenizer)
+    model = real_model
+    token_space = real_token_space
 
     with pytest.raises(ValueError, match="fgsm"):
         adversarial_input_ids(
@@ -351,11 +390,13 @@ def test_adversarial_input_ids_rejects_invalid_settings() -> None:
         )
 
 
-def test_free_adversarial_tokens_is_a_bounded_deterministic_trajectory() -> None:
-    tokenizer = CharTokenizer()
+def test_free_adversarial_tokens_is_a_bounded_deterministic_trajectory(
+    real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     batch = _loader(tokenizer)[0]
-    model = build_c0(ModelConfig(use_mock=True))
-    token_space = token_space_for(tokenizer)
+    model = real_model
+    token_space = real_token_space
 
     first = free_adversarial_tokens(
         model,
@@ -393,10 +434,12 @@ def test_free_adversarial_tokens_is_a_bounded_deterministic_trajectory() -> None
         assert torch.equal(left, right)
 
 
-def test_free_adversarial_tokens_requires_two_steps() -> None:
-    tokenizer = CharTokenizer()
+def test_free_adversarial_tokens_requires_two_steps(
+    real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     batch = _loader(tokenizer)[0]
-    model = build_c0(ModelConfig(use_mock=True))
+    model = real_model
 
     with pytest.raises(ValueError, match="steps"):
         free_adversarial_tokens(
@@ -404,16 +447,18 @@ def test_free_adversarial_tokens_requires_two_steps() -> None:
             batch["input_ids"],
             batch["attention_mask"],
             batch["labels"],
-            token_space_for(tokenizer),
+            real_token_space,
             epsilon=0.1,
             steps=1,
         )
 
 
-def test_discrete_attack_keeps_protected_positions(tmp_path: Path) -> None:
-    tokenizer = CharTokenizer()
+def test_discrete_attack_keeps_protected_positions(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    tokenizer = real_tokenizer
     loader = _loader(tokenizer)
-    context = replace(_context(tmp_path), protected_positions=(1, 2))
+    context = replace(_context(tmp_path, real_model, real_token_space), protected_positions=(1, 2))
 
     result = run_discrete_attack(loader, context, epsilon=0.2, seed=1)
 
@@ -421,8 +466,10 @@ def test_discrete_attack_keeps_protected_positions(tmp_path: Path) -> None:
         assert torch.equal(result.adv_input_ids[:, position], result.clean_input_ids[:, position])
 
 
-def test_discrete_attack_cache_key_covers_protected_positions(tmp_path: Path) -> None:
-    context = _context(tmp_path)
+def test_discrete_attack_cache_key_covers_protected_positions(
+    tmp_path: Path, real_model, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
 
     base = attack_cache_key(context, attack="discrete", epsilon=0.1, iterations=1, seed=1)
     protected = attack_cache_key(
@@ -436,8 +483,10 @@ def test_discrete_attack_cache_key_covers_protected_positions(tmp_path: Path) ->
     assert base != protected
 
 
-def test_attack_context_validates_protected_positions(tmp_path: Path) -> None:
-    context = _context(tmp_path)
+def test_attack_context_validates_protected_positions(
+    tmp_path: Path, real_model, real_token_space
+) -> None:
+    context = _context(tmp_path, real_model, real_token_space)
 
     with pytest.raises(ValueError, match="duplicados"):
         replace(context, protected_positions=(1, 1))
@@ -445,18 +494,22 @@ def test_attack_context_validates_protected_positions(tmp_path: Path) -> None:
         replace(context, protected_positions=(999,))
 
 
-def test_discrete_attack_rejects_multiple_iterations(tmp_path: Path) -> None:
-    loader = _loader(CharTokenizer())
-    context = _context(tmp_path)
+def test_discrete_attack_rejects_multiple_iterations(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    loader = _loader(real_tokenizer)
+    context = _context(tmp_path, real_model, real_token_space)
 
     with pytest.raises(ValueError, match="discrete"):
         run_attack(loader, context, attack="discrete", epsilon=0.1, iterations=2, seed=1)
 
 
-def test_attack_requires_record_identity_from_the_loader(tmp_path: Path) -> None:
-    loader = _loader(CharTokenizer())
+def test_attack_requires_record_identity_from_the_loader(
+    tmp_path: Path, real_model, real_tokenizer, real_token_space
+) -> None:
+    loader = _loader(real_tokenizer)
     del loader[0]["record_id"]
-    context = _context(tmp_path)
+    context = _context(tmp_path, real_model, real_token_space)
 
     with pytest.raises(ValueError, match="record_id"):
         run_attack(loader, context, attack="fgsm", epsilon=0.1, iterations=1, seed=1)
