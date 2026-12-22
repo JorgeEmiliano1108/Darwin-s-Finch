@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -26,7 +27,6 @@ from darwin_ann.data import (
 )
 from darwin_ann.sources import NegativePolicy, build_labeled_dataset
 from tests.support import (
-    CharTokenizer,
     make_data_config,
     make_synthetic_df,
 )
@@ -461,16 +461,16 @@ def test_prepare_splits_requires_three_guides(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_dataloaders_shapes(tmp_path: Path) -> None:
+def test_build_dataloaders_shapes(tmp_path: Path, real_tokenizer: Any) -> None:
     df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
-    loaders = build_dataloaders(splits, CharTokenizer(), cfg)
+    loaders = build_dataloaders(splits, real_tokenizer, cfg)
 
     for split_name in ("train", "val", "test"):
         batch = next(iter(loaders[split_name]))
         assert batch["input_ids"].ndim == 2
-        assert batch["input_ids"].shape[1] == 128
+        assert batch["input_ids"].shape[1] == cfg.max_length
         assert batch["attention_mask"].shape == batch["input_ids"].shape
         assert batch["labels"].shape == (batch["input_ids"].shape[0],)
         assert batch["labels"].dtype == torch.long
@@ -479,7 +479,9 @@ def test_build_dataloaders_shapes(tmp_path: Path) -> None:
         assert len(batch["guide_seq"]) == batch["input_ids"].shape[0]
 
 
-def test_build_dataloaders_does_not_touch_split_artifacts(tmp_path: Path) -> None:
+def test_build_dataloaders_does_not_touch_split_artifacts(
+    tmp_path: Path, real_tokenizer: Any
+) -> None:
     df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
@@ -487,7 +489,7 @@ def test_build_dataloaders_does_not_touch_split_artifacts(tmp_path: Path) -> Non
         path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in cfg.splits_dir.iterdir()
     }
 
-    build_dataloaders(splits, CharTokenizer(), cfg)
+    build_dataloaders(splits, real_tokenizer, cfg)
 
     after = {
         path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in cfg.splits_dir.iterdir()
@@ -495,13 +497,13 @@ def test_build_dataloaders_does_not_touch_split_artifacts(tmp_path: Path) -> Non
     assert before == after
 
 
-def test_build_dataloaders_rejects_missing_split_names(tmp_path: Path) -> None:
+def test_build_dataloaders_rejects_missing_split_names(tmp_path: Path, real_tokenizer: Any) -> None:
     df = make_synthetic_df(n_guides=20, records_per_guide=5)
     cfg = make_data_config(tmp_path)
     splits = prepare_splits(df, cfg)
 
     with pytest.raises(ValueError, match="Splits inválidos"):
-        build_dataloaders({"train": splits["train"]}, CharTokenizer(), cfg)
+        build_dataloaders({"train": splits["train"]}, real_tokenizer, cfg)
 
 
 # ---------------------------------------------------------------------------
