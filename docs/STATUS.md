@@ -3,7 +3,7 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-22 (cadena por trial y presupuesto medido, T-701).
+> Última actualización: 2026-12-22 (cadena por trial, presupuesto medido y tesis en Chicago).
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline sintético corre de
 > extremo a extremo con los scripts 01→13 y la suite usa siempre el checkpoint
@@ -440,6 +440,24 @@ vive en `TASK.md`; aquí no se repite.
   `config.model` ahora se interpreta con `model_config_from_payload`, que ignora
   solo esos campos retirados y rechaza cualquier otro desconocido (prueba de
   contrato). El ensemble C1.3 pudo volver a ejecutarse.
+
+## Mantenimiento 2026-12-22 (T-702a: tesis v4.2 en Chicago)
+
+- **Formato.** Las 41 referencias se reconstruyeron en Chicago autor-fecha
+  (autor. año. "título". *revista* vol (núm): páginas. DOI) con cursivas en
+  títulos de revista, libro y actas; las citas en texto pierden la coma antes
+  del año y usan `y` con nombres completos para 2–3 autores (`et al.` desde 4).
+  La lista conserva el orden alfabético (Lee antes de Listgarten) y la entrada
+  OECD se alinea con su cita en texto.
+- **K=5 → K=4.** La validación cruzada secundaria queda restringida a C0 y C1.3
+  con K=4 por la infactibilidad de K mayor con los grupos disponibles.
+- **Índices.** El TOC es texto plano y ya estaba desfasado 1–2 páginas antes de
+  esta revisión; se corrigieron 52 entradas contra el número impreso en el pie
+  de cada página del PDF y una segunda pasada confirma 0 desajustes.
+- **Verificación.** Validación OOXML superada (1381 → 1382 párrafos), PDF de 63
+  páginas y revisión visual de la página de referencias y de una página con
+  citas. Copia de seguridad del binario previo:
+  `Tesis_Darwin-Finch_v4.2_protocolo.backup-2026-12-22.docx`.
 
 ## Mantenimiento 2026-12-22 (T-701: cadena por trial y presupuesto medido)
 

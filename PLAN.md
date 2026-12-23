@@ -340,7 +340,7 @@ Toda tarea de `TASK.md` cierra solo si cumple las seis:
 | F1 | Integridad P0: identidad por `guide_seq`, negativos por partición, IDs únicos, folds con negativos, manifiesto v2, validación al cargar | Pruebas de contrato nuevas en rojo antes y verde después; suite completa verde; ningún split real inválido escrito | **Completada (T-107–T-111)** |
 | F2 | NAR 2020, `--check` real y regeneración del split 80/10/10 | Gate: ≥2 grupos en `val`/`test`, ambas clases, sin fugas de `guide_seq`/targets, IDs únicos; dataset card con versión y hashes | **Completada (T-112)**: 12/2/2 grupos, `exit 0` |
 | F3 | Rigor estadístico y pre-registro | IC por grupo/fold, ASR y umbrales H1–H3 alineados con la tesis | **Completada (T-113)**; tesis pendiente (T-702a) |
-| F4 | Tesis v4.2 | `Tabla M.1`, 80/10/10 agrupado, N/E honesto, formato ITI | Protocolo generado (T-702a, pendiente verificación tipográfica/APA); poblado pendiente (T-702b) |
+| F4 | Tesis v4.2 | `Tabla M.1`, 80/10/10 agrupado, N/E honesto, formato ITI | Protocolo generado y en Chicago autor-fecha con índices recalculados (T-702a cerrada); poblado pendiente (T-702b) |
 | F5 | Ejecución experimental real | Resultados solo si existen; si no, N/E | T-705 desbloqueada; T-706, T-701 y T-703–T-704 dependen de resultados; ver §12 |
 
 ### Riesgos
