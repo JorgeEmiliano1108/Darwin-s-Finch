@@ -479,6 +479,15 @@ vive en `TASK.md`; aquí no se repite.
   unifica `auc` con `clean_auc`. `09_run_matrix.py` ejecuta 02 → 04 → 03 → 05
   para las condiciones con cadena y no escribe trial ni agregados si la
   sanidad falla (e2e con el pipeline sintético).
+- **Tracer bullet real.** Un trial C0 con semilla 43 (distinta de la del
+  split) terminó en 22m57s con 0.382 GPU-h y AUC limpia 0.7325; su registro
+  quedó en `EXP-MATRIX-REAL-S1` para reanudar el run completo con `--resume`.
+  El primer intento falló tras 22m47s porque `load_trial_metrics` rechazaba el
+  metadato `split` de `metrics.json`, lo que habría hecho fallar todos los
+  trials de la matriz; se corrigió con TDD (`_RUN_METADATA_KEYS`) y sigue
+  rechazando métricas no numéricas. La semilla 43 (0.7325) frente a la 42
+  (0.8189) muestra la variación entre semillas que justifica las 10
+  repeticiones pre-registradas.
 - **Presupuesto medido.** Una época real por condición: C0 273.6 s,
   AdvTrain 626.5 s, FreeLB 1195.0 s, ADFAR 824.1 s y RobustSAM 872.8 s. La
   etapa 1 (50 trials × 5 épocas) cuesta **52.67 GPU-h de 80** y deja 27.33 para
