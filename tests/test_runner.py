@@ -459,6 +459,12 @@ def test_load_trial_metrics_accepts_a_verified_trial(tmp_path: Path) -> None:
     assert metrics == {"auc": 0.75, "accuracy": 0.8}
 
 
+def test_load_trial_metrics_skips_the_split_metadata(tmp_path: Path) -> None:
+    run = _write_run(tmp_path, metrics={"auc": 0.75, "split": "test"})
+
+    assert load_trial_metrics(run, exp_id="EXP-TRIAL-001") == {"auc": 0.75}
+
+
 def test_load_trial_metrics_is_fail_closed(tmp_path: Path) -> None:
     run = _write_run(tmp_path)
 

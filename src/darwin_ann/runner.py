@@ -356,6 +356,10 @@ def run_matrix(
     return tuple(records)
 
 
+# ``metrics.json`` mixes numeric metrics with provenance metadata.
+_RUN_METADATA_KEYS = frozenset({"split"})
+
+
 def load_trial_metrics(
     run_path: str | Path,
     *,
@@ -397,11 +401,15 @@ def load_trial_metrics(
         raise ValueError(f"metrics.json del trial {exp_id} debe ser un objeto no vacío")
     metrics: dict[str, float] = {}
     for name, value in payload.items():
+        if name in _RUN_METADATA_KEYS:
+            continue
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ValueError(f"La métrica {name!r} del trial {exp_id} no es numérica")
         if not math.isfinite(float(value)):
             raise ValueError(f"La métrica {name!r} del trial {exp_id} no es finita")
         metrics[str(name)] = float(value)
+    if not metrics:
+        raise ValueError(f"metrics.json del trial {exp_id} no contiene métricas numéricas")
     return metrics
 
 
