@@ -216,6 +216,163 @@ def normalize_yan2020_table(df: pd.DataFrame) -> pd.DataFrame:
 
 
 @dataclass(frozen=True)
+class CircleSeqPipelineSource:
+    """tsailab/circleseq ``*_identified_matched.txt`` output (e.g. GSE228569).
+
+    The pipeline reports one detected off-target per row with aligned guide and
+    target sequences (20-nt protospacer + PAM). Gapped alignments are encoded in
+    ``Site_Sequence_Gaps_Allowed`` (target) and ``Realigned_Target_Sequence``
+    (guide). The adapter trims the PAM, preserves alignment gaps, and emits the
+    project's canonical CIRCLE-Seq contract.
+    """
+
+    name: str = "circleseq-pipeline"
+    version: str = "1.1"
+    license: str = "Fuente original variable; revisar GEO/publicación"
+
+    def read(self, path: str | Path) -> pd.DataFrame:
+        raw = pd.read_csv(Path(path), sep="\t")
+        return normalize_circle_seq_pipeline(raw)
+
+
+def normalize_circle_seq_pipeline(df: pd.DataFrame) -> pd.DataFrame:
+    """Map tsailab/circleseq identified_offtargets output to the contract.
+
+    Expected columns (real GSE228569 layout): ``Chromosome``, ``Start``,
+    ``Strand``, ``Site_Sequence``, ``Site_Substitution_Number``,
+    ``Site_Sequence_Gaps_Allowed``, ``Target_Sequence``,
+    ``Realigned_Target_Sequence``, ``Target_site``/``Cell``. The PAM (last 2
+    chars of the 20+PAM alignment) is trimmed. Gaps are preserved so the
+    contract's bulge rules apply.
+    """
+
+    work = df.copy()
+    work.columns = [str(c).lstrip("#").strip() for c in work.columns]
+
+    required = {
+        "Chromosome",
+        "Start",
+        "Strand",
+        "Site_Sequence",
+        "Target_Sequence",
+        "Target_site",
+    }
+    missing = sorted(required - set(work.columns))
+    if missing:
+        raise ValueError(f"Faltan columnas del pipeline CIRCLE-seq: {missing}")
+    if work.empty:
+        raise ValueError("La tabla del pipeline CIRCLE-seq está vacía")
+
+    def _pick_target(row: pd.Series) -> str:
+        gapped = str(row.get("Site_Sequence_Gaps_Allowed", "") or "").strip()
+        plain = str(row.get("Site_Sequence", "") or "").strip()
+        realigned = str(row.get("Realigned_Target_Sequence", "") or "").strip()
+        has_gapped = bool(gapped) and gapped.lower() != "nan"
+        has_plain = bool(plain) and plain.lower() != "nan"
+        has_realigned_gap = (
+            bool(realigned) and realigned.lower() not in {"nan", "none", ""} and ("-" in realigned)
+        )
+        # Prefer explicit gapped alignment when it carries a gap, when plain is
+        # missing, or when the guide is realigned and the gapped target matches
+        # its aligned width (RNA-bulge rows encode the target insertion here).
+        if has_gapped and (
+            ("-" in gapped)
+            or not has_plain
+            or (has_realigned_gap and len(gapped) == len(realigned))
+        ):
+            return gapped
+        return plain if has_plain else gapped
+
+    def _pick_guide(row: pd.Series) -> str:
+        realigned = str(row.get("Realigned_Target_Sequence", "") or "").strip()
+        guide = str(row.get("Target_Sequence", "") or "").strip()
+        if realigned and realigned.lower() not in {"nan", "none", ""} and ("-" in realigned):
+            return realigned
+        return guide
+
+    target_raw = work.apply(_pick_target, axis=1).astype(str).str.upper().str.strip()
+    guide_raw = work.apply(_pick_guide, axis=1).astype(str).str.upper().str.strip()
+
+    # Trim PAM (2 chars) from 20+PAM alignments; keep gapped protospacer.
+    def _trim_pam(seq: str) -> str:
+        if len(seq) < 2:
+            return seq
+        non_gap = len(seq.replace("-", ""))
+        if non_gap <= 20:
+            return seq
+        # drop last 2 chars (PAM) regardless of gaps
+        return seq[:-2]
+
+    guide = guide_raw.map(_trim_pam)
+    target = target_raw.map(_trim_pam)
+
+    if (guide.str.len() != target.str.len()).any():
+        bad_idx = work.index[guide.str.len() != target.str.len()][0]
+        raise ValueError(
+            "guide/target alineados con longitudes incompatibles en fila "
+            f"{bad_idx}: {guide.at[bad_idx]!r} vs {target.at[bad_idx]!r}"
+        )
+
+    chrom = work["Chromosome"].astype(str).str.strip()
+    chrom = chrom.map(lambda value: value if value.lower().startswith("chr") else f"chr{value}")
+    pos = pd.to_numeric(work["Start"], errors="raise").astype("int64")
+    strand = work["Strand"].astype(str).str.strip()
+    guide_site = work["Target_site"].astype(str).str.strip()
+    cell = work["Cell"].astype(str).str.strip() if "Cell" in work.columns else ""
+    guide_id = guide_site.where(
+        guide_site.str.len() > 0, cell if isinstance(cell, str) else "guide"
+    )
+
+    frame = pd.DataFrame(
+        {
+            "guide_id": guide_id,
+            "guide_seq": guide,
+            "target_seq": target,
+            "label": 1,
+            "chrom": chrom,
+            "pos": pos,
+            "strand": strand,
+            "source_assay": "CIRCLE-Seq",
+        }
+    )
+
+    # Deterministic record_id from stable locus+sequence identity.
+    frame["record_id"] = [
+        "CS-"
+        + hashlib.sha256(
+            f"{r.guide_id}|{r.chrom}|{r.pos}|{r.strand}|{r.guide_seq}|{r.target_seq}".encode()
+        ).hexdigest()[:16]
+        for r in frame.itertuples(index=False)
+    ]
+    frame["mismatches"] = observed_mismatches(frame["guide_seq"], frame["target_seq"]).astype(
+        "int16"
+    )
+
+    def _bulge(row: pd.Series) -> str:
+        g_gap = "-" in row["guide_seq"]
+        t_gap = "-" in row["target_seq"]
+        if g_gap and t_gap:
+            raise ValueError("Un alineamiento no puede tener gaps en guía y target")
+        if g_gap:
+            return "RNA"
+        if t_gap:
+            return "DNA"
+        return "none"
+
+    frame["bulge_type"] = [_bulge(row) for _, row in frame.iterrows()]
+    frame = frame.loc[:, list(REQUIRED_COLUMNS)]
+    # The pipeline can report the same aligned pair at distinct loci; the
+    # contract requires unique (guide_seq,target_seq) pairs, so keep the first
+    # deterministic occurrence (by chrom/pos/strand/record_id).
+    frame = frame.sort_values(
+        ["guide_seq", "target_seq", "chrom", "pos", "strand", "record_id"],
+        kind="stable",
+    )
+    frame = frame.drop_duplicates(subset=["guide_seq", "target_seq"], keep="first")
+    return validate_circle_seq(frame.reset_index(drop=True))
+
+
+@dataclass(frozen=True)
 class NegativePolicy:
     """How to derive label-0 examples from a positives-only source (T-105).
 

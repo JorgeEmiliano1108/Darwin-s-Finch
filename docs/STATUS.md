@@ -497,6 +497,30 @@ vive en `TASK.md`; aquí no se repite.
   12 min 04 s, RSS pico 6.2 GB, `ruff check` y `ruff format --check` limpios;
   tracking `--check` en exit 0.
 
+## Mantenimiento 2026-12-24 (ingesta real de CIRCLE-seq, GSE228569)
+
+- **Fuentes verificadas.** Se documentan dos fuentes abiertas de CRISPR
+  CIRCLE-seq (Tsai 2017, `10.1038/nmeth.4278` / SRA `SRP103697` / `tsailabSJ/circleseq`;
+  y GEO `GSE228569`, PMID 37400614), separándolas explícitamente de los datasets
+  *Circle-seq* de eccDNA, que no son datos off-target de Cas9.
+- **Adaptador de pipeline (`tdd`).** `CircleSeqPipelineSource` +
+  `normalize_circle_seq_pipeline` normalizan la salida real
+  `*_identified_matched.txt` del pipeline de Tsai a `REQUIRED_COLUMNS` y delegan
+  la validación en `validate_circle_seq`: recorte del PAM de 2 nt, preferencia de
+  alineaciones con *gaps*, conservación de *bulges* DNA/RNA, recálculo de
+  `mismatches`, IDs deterministas y colapso de duplicados `(guide_seq, target_seq)`.
+- **Orquestación fina.** `scripts/15_ingest_circle_seq.py` escribe un Parquet
+  canónico y un manifiesto write-once con SHA-256 de entrada/salida, recuentos,
+  `labels`, `bulge_types` y `split_ready`; no inventa splits ni negativos.
+- **Datos reales.** El fichero `GSM7124235_CIRCLEseq_175_identified_matched.txt.gz`
+  se descargó a `data/raw/circle_seq_gse228569/` (ignorado por git) y se ingestó:
+  683 filas → 670 pares únicos, `n_unique_guide_seqs=1`, `labels={1: 670}`,
+  `bulge_types={DNA: 146, RNA: 60, none: 464}`, `split_ready=false`. No sirve
+  para validación de generalización ni para `cross_guide`; el dataset primario
+  multi-guía sigue siendo NAR 2020 (ADR-0028).
+- **Verificación.** `tests/test_sources.py` y `tests/test_ingest_circle_seq_script.py`:
+  30 pruebas en verde; `ruff check .` y `ruff format --check .` limpios.
+
 ## Verificación
 
 ```bash

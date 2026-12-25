@@ -50,6 +50,10 @@ preclínico e in silico.
 - **Validación cruzada Tsai 2017:** 5 549 sitios detectados por CIRCLE-Seq de
   19 `guide_id` (11 secuencias únicas), solo positivos. La PAM NGG se recorta
   y no forma parte del protospacer de 20 nt.
+- **Ingesta de pipeline real (GSE228569):** `GSM7124235_CIRCLEseq_175_identified_matched.txt.gz`,
+  salida de `tsailabSJ/circleseq` (PMID 37400614). Normaliza a 670 pares
+  únicos de 683 filas, 1 secuencia de guía y solo positivos (`split_ready=false`);
+  sirve para validar la ingesta real, no la generalización del modelo (ADR-0028).
 - **Sintético** (`data/raw/circle_seq_synthetic/`): generado de forma
   determinista para pruebas de integración; carece de validez biológica.
 

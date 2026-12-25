@@ -358,6 +358,111 @@ def test_negative_policy_validates_its_fields() -> None:
         NegativePolicy(mutations=-1)
 
 
+# ---------------------------------------------------------------------------
+# CIRCLE-seq pipeline output (tsailab circleseq / GSE228569 format)
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_circle_seq_pipeline_maps_required_columns() -> None:
+    from darwin_ann.sources import normalize_circle_seq_pipeline
+
+    normalized = normalize_circle_seq_pipeline(_pipeline_table())
+
+    assert list(normalized.columns) == list(REQUIRED_COLUMNS)
+    assert len(normalized) == 2
+    assert normalized["record_id"].is_unique
+    assert set(normalized["label"]) == {1}
+    assert set(normalized["source_assay"]) == {"CIRCLE-Seq"}
+    assert normalized["guide_seq"].tolist() == ["AGATATTTGCATTGAGATAG", "AGATATTTGCATTGAGATAG"]
+    assert normalized["target_seq"].tolist() == ["ATATATATGCATTGGGATAT", "ATATATTT-CATTGGGATAT"]
+    assert normalized["bulge_type"].tolist() == ["none", "DNA"]
+    # recomputed from sequences (gaps ignored), not the pipeline's substitution count
+    assert normalized["mismatches"].tolist() == [4, 3]
+    assert normalized["chrom"].tolist() == ["chr10", "chr10"]
+    assert normalized["pos"].tolist() == [104357712, 120758565]
+    assert normalized["strand"].tolist() == ["-", "-"]
+    validate_circle_seq(normalized)
+
+
+def test_normalize_circle_seq_pipeline_real_gse228569() -> None:
+    from darwin_ann.sources import normalize_circle_seq_pipeline
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "data/raw/circle_seq_gse228569/GSM7124235_CIRCLEseq_175_identified_matched.txt.gz"
+    )
+    if not path.exists():
+        pytest.skip("local GSE228569 fixture not present")
+    raw = pd.read_csv(path, sep="\t")
+    normalized = normalize_circle_seq_pipeline(raw)
+
+    assert list(normalized.columns) == list(REQUIRED_COLUMNS)
+    # 683 pipeline rows collapse to 670 unique (guide_seq,target_seq) pairs;
+    # duplicate loci are removed to satisfy the project contract.
+    assert len(normalized) == 670
+    assert normalized["record_id"].is_unique
+    assert set(normalized["label"]) == {1}
+    assert set(normalized["source_assay"]) == {"CIRCLE-Seq"}
+    assert set(normalized["guide_id"]) == {"CIRCLEseq_175"}
+    # guide_seq is the aligned guide; RNA-bulge rows carry a gap (20 non-gap bases).
+    ungapped_guide = normalized["guide_seq"].str.replace("-", "", regex=False)
+    assert ungapped_guide.str.len().eq(20).all()
+    # canonical (ungapped) guide is the same site
+    assert set(ungapped_guide) == {"AGATATTTGCATTGAGATAG"}
+    # no PAM leakage
+    assert not ungapped_guide.str.endswith("NG").any()
+    # protospacer alignment width is 20 chars (or 21 when an RNA bulge gap is present)
+    ungapped_target = normalized["target_seq"].str.replace("-", "", regex=False)
+    assert ungapped_target.str.len().ge(19).all()
+    validated = validate_circle_seq(normalized)
+    assert len(validated) == 670
+
+
+def _pipeline_table() -> pd.DataFrame:
+    # Mirrors the real GSE228569 identified_matched.txt layout.
+    return pd.DataFrame(
+        [
+            {
+                "Chromosome": "chr10",
+                "Start": 104357712,
+                "End": 104357734,
+                "Genomic Coordinate": "chr10:104357712-104357734",
+                "Nuclease_Read_Count": 8,
+                "Strand": "-",
+                "Control_Read_Count": 0.0,
+                "Site_Sequence": "ATATATATGCATTGGGATATAT",
+                "Site_Substitution_Number": 5,
+                "Site_Sequence_Gaps_Allowed": "",
+                "File_Name": "CIRCLEseq_175.bam",
+                "Cell": "CIRCLEseq_175",
+                "Target_site": "CIRCLEseq_175",
+                "Full_Name": "CIRCLEseq_175_CIRCLEseq_175_chr10:104357712-104357734_8",
+                "Target_Sequence": "AGATATTTGCATTGAGATAGNG",
+                "Realigned_Target_Sequence": "none",
+            },
+            {
+                # DNA bulge: gap in target (Site_Sequence_Gaps_Allowed carries alignment)
+                "Chromosome": "chr10",
+                "Start": 120758565,
+                "End": 120758586,
+                "Genomic Coordinate": "chr10:120758565-120758586",
+                "Nuclease_Read_Count": 26,
+                "Strand": "-",
+                "Control_Read_Count": 0.0,
+                "Site_Sequence": "",
+                "Site_Substitution_Number": "",
+                "Site_Sequence_Gaps_Allowed": "ATATATTT-CATTGGGATATTG",
+                "File_Name": "CIRCLEseq_175.bam",
+                "Cell": "CIRCLEseq_175",
+                "Target_site": "CIRCLEseq_175",
+                "Full_Name": "CIRCLEseq_175_CIRCLEseq_175_chr10:120758565-120758586_26",
+                "Target_Sequence": "AGATATTTGCATTGAGATAGNG",
+                "Realigned_Target_Sequence": "AGATATTTGCATTGAGATAGNG",
+            },
+        ]
+    )
+
+
 def test_cross_guide_requires_two_guides() -> None:
     positives = _positives()
     single = positives[positives["guide_id"] == positives["guide_id"].iloc[0]]

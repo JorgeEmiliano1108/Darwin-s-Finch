@@ -96,6 +96,43 @@ produzcan el mismo comportamiento; `einops` es necesario porque el código remot
 lo importa al cargar. `ModelConfig` rechaza cualquier revisión que no sea un
 commit SHA de 40 caracteres hexadecimales.
 
+## Ingesta de CIRCLE-seq real (GSE228569)
+
+Hay dos fuentes públicas verificadas de datos **CRISPR CIRCLE-seq** (no confundir
+con *Circle-seq* de eccDNA, que mide otro fenómeno):
+
+- Tsai et al. (2017), `10.1038/nmeth.4278` (PMC5924695): tabla suplementaria 2
+  (adaptador `CircleSeqSupplementarySource`) y lecturas crudas en SRA
+  `SRP103697` / BioProject `PRJNA382385`, reproducibles con
+  [`tsailabSJ/circleseq`](https://github.com/tsailabSJ/circleseq).
+- GEO [`GSE228569`](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE228569)
+  (Mayuranathan et al., 2023, PMID 37400614): exportación real del pipeline de
+  Tsai en `GSE228569_RAW.tar`, fichero
+  `GSM7124235_CIRCLEseq_175_identified_matched.txt.gz`.
+
+Para normalizar esa exportación al contrato canónico `REQUIRED_COLUMNS` y
+registrar su procedencia (SHA-256 de entrada y salida, recuentos y tipos de
+*bulge*):
+
+```bash
+uv run python scripts/15_ingest_circle_seq.py \
+  --input data/raw/circle_seq_gse228569/GSM7124235_CIRCLEseq_175_identified_matched.txt.gz \
+  --output data/processed/circle_seq_gse228569.parquet \
+  --manifest data/processed/circle_seq_gse228569_manifest.json \
+  --source-name GSE228569 \
+  --source-url "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE228569"
+```
+
+El adaptador `CircleSeqPipelineSource` recorta el PAM de 2 nt, conserva los
+*bulges* de ADN/ARN de las columnas alineadas, recalcula `mismatches` y colapsa
+pares duplicados `(guide_seq, target_seq)` de forma determinista. En GSE228569
+obtiene **670 pares únicos de 683 filas** (1 guía, solo positivos:
+`DNA=146`, `RNA=60`, `none=464`), con `split_ready: false`: **valida la ingesta
+real, no la generalización del modelo**. El dataset primario para entrenar y
+evaluar sigue siendo el benchmark multi-guía NAR 2020 descrito en
+[`docs/DATASET.md`](docs/DATASET.md) y la decisión está registrada en
+[ADR-0028](docs/adr/0028-circleseq-pipeline-adapter.md).
+
 ## Estructura
 
 El árbol completo, con cada módulo de `src/darwin_ann/`, vive en
