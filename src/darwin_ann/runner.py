@@ -352,6 +352,7 @@ def run_matrix(
             "aggregates": [item.to_dict() for item in aggregates],
             "trials": [record.spec.trial_id for record in records],
         },
+        force=True,
     )
     return tuple(records)
 
