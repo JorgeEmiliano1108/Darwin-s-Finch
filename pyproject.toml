@@ -55,6 +55,8 @@ known-first-party = ["darwin_ann"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-ra"
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.coverage.run]
 source = ["src/darwin_ann"]
