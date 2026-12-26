@@ -2,10 +2,11 @@ exp_id: EXP-MATRIX-REAL
 output_dir: results/matrix/EXP-MATRIX-REAL-S1
 budget_gpu_hours: 80
 
-# Stage 1 of the primary matrix: the C0-derived conditions the current runner
-# can execute end to end (fine-tune -> run artifacts -> trial record).
-# C1.0 and the four C1 ablations (Table 4.2) are stage 2: they need the
-# per-trial evaluation extension (build C1, attack, metrics) tracked in TASK.md.
+# Stage 1 of the primary matrix: the C0-derived conditions (fine-tune -> run
+# artifacts -> trial record). Stage 2 adds C1.0 and the four C1 ablations
+# (Table 4.2): the runner already executes the per-trial chain 02 -> 04 -> 03
+# -> 05 (see scripts/09_run_matrix.py and reference_epsilon below), so stage 2
+# only needs those condition configs declared; tracked in TASK.md T-701.
 # C1.1-REAL-TRACE-V2 is valid (sanity passed) but does not support H1/H2
 # (clean AUC 0.6424 < C0 0.8189, Delta AUC 0.1223 > 0.0386); the C1 family is
 # stage 2, not excluded (ADR-0026).

@@ -718,7 +718,7 @@ Darwin-s-Finch/
 ├── docs/
 │   ├── STATUS.md
 │   ├── CONTEXT.md
-│   └── adr/                   # 0001-… a 0026-…
+│   └── adr/                   # 0001-… a 0028-…
 ├── models/                    # (git-ignored)
 │   ├── pretrained/
 │   │   └── DNABERT-2-117M/
@@ -779,7 +779,8 @@ Darwin-s-Finch/
 │   ├── 11_build_ablations.py
 │   ├── 12_gpu_budget.py
 │   ├── 13_energy_report.py
-│   └── 14_audit_deps.py
+│   ├── 14_audit_deps.py
+│   └── 15_ingest_circle_seq.py
 ├── results/                   # (git-ignored) write-once
 │   ├── adversarial/
 │   │   ├── {cache_key}.pt

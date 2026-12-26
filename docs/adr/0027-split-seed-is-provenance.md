@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-22). Refines the seed rule of ADR-0007 for the data section.
+Accepted (2026-12-25). Refines the seed rule of ADR-0007 for the data section.
 
 ## Context
 

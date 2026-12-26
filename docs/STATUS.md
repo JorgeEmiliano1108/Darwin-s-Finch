@@ -3,10 +3,12 @@
 > Fuente de verdad sobre lo implementado. `ARCHITECTURE.md` describe el sistema
 > objetivo; este documento describe el sistema real.
 >
-> Última actualización: 2026-12-22 (cadena por trial, presupuesto medido y tesis en Chicago).
+> Última actualización: 2026-12-25 (ingesta real de CIRCLE-seq, reanudación de
+> la matriz, auditoría fechada, retención de `tmp` en pruebas y deriva
+> documental alineada).
 >
 > **Aviso:** las Fases 0–5 están cerradas. El pipeline sintético corre de
-> extremo a extremo con los scripts 01→13 y la suite usa siempre el checkpoint
+> extremo a extremo con los scripts 01→15 y la suite usa siempre el checkpoint
 > real fijado de DNABERT-2, con datos sintéticos y sin lane separada
 > (ADR-0025).
 >
@@ -59,7 +61,7 @@
 | `Model card` | `src/darwin_ann/model_card.py` | Implementado: render determinista desde el manifiesto, con `N/E` y sin afirmar conformidad |
 | `SBOM` | `src/darwin_ann/sbom.py` | Implementado: CycloneDX 1.5, inventario de licencias y componente vendorizado |
 | `Sources` | `src/darwin_ann/sources.py` | Implementado: adaptador CIRCLE-Seq, política de negativos derivados y dataset etiquetado (ADR-0020) |
-| Orquestación | `scripts/01`–`scripts/13` | Implementado para datos, C0, C1, ataques, métricas, tracking, model card, SBOM, matriz, figuras, ablaciones, presupuesto GPU y energía |
+| Orquestación | `scripts/01`–`scripts/15` | Implementado para datos, C0, C1, ataques, métricas, tracking, model card, SBOM, matriz, figuras, ablaciones, presupuesto GPU, energía, auditoría de dependencias e ingesta CIRCLE-Seq |
 
 ## Decisiones tomadas (2026-11-01)
 
@@ -521,6 +523,50 @@ vive en `TASK.md`; aquí no se repite.
 - **Verificación.** `tests/test_sources.py` y `tests/test_ingest_circle_seq_script.py`:
   30 pruebas en verde; `ruff check .` y `ruff format --check .` limpios.
 
+## Mantenimiento 2026-12-25 (reanudación de matriz, auditoría y deriva documental)
+
+- **Reanudación de la matriz (T-701).** `run_matrix` escribía
+  `aggregates.json` con `write_once_json` sin `force`: un run interrumpido no
+  podía regenerar los agregados porque el fichero ya existía
+  (`ArtifactCollisionError`). Se añade `force=True` solo para
+  `aggregates.json`; los `trials/*.json` individuales siguen write-once.
+  `uv run python scripts/09_run_matrix.py --execute --resume` vuelve a ser
+  usable sobre `results/matrix/EXP-MATRIX-REAL-S1/` (14 trials ya escritos).
+- **Retención de tmp de pytest.** `pyproject.toml` fija
+  `tmp_path_retention_policy = "failed"` y `tmp_path_retention_count = 1`:
+  `/tmp` es un tmpfs de 7.7 GB y conservar 3 ejecuciones de ~2.5 GB (checkpoints
+  reales de DNABERT-2) lo llenaba a mitad de suite y provocaba `OSError:
+  [Errno 122]` en masa. La suite local completa usa
+  `--basetemp=$PWD/.venv/pytest-tmp` para no depender del tmpfs.
+- **Deriva de auditoría.** `uv audit` publicó 2 avisos nuevos desde el
+  allowlist del 2026-12-19 y `14_audit_deps.py` fallaba (`ok: false`,
+  `unexpected: 2`):
+  - `GHSA-p9cj-vqc4-6qf6` (`transformers`): bypass del pin de modelos en el
+    comando `serve`; el pipeline nunca expone endpoints. Corregido solo en
+    5.25.0+ → revisión 2027-01-31.
+  - `GHSA-rr9w-vmjp-9cg9` (`pillow`): `ImageMath.eval` no se usa; dev-only vía
+    matplotlib y sin versión corregida publicada → revisión 2027-03-25.
+  Ambos entrados en `security/audit-allowlist.json` con motivo y fecha;
+  auditoría vuelve a `ok: true` (8 entradas).
+- **Migración a `transformers` 5.x: diferida por congruencia experimental.**
+  Los 33 `run_manifest.json` de los trials ya ejecutados registran
+  `requirements_lock_sha256 = b39ed320…`, idéntico al `requirements.lock`
+  actual. Cambiar `transformers` ahora rompería la comparación
+  pre-registrada entre los 14 trials existentes y los 36 restantes de T-701.
+  Se difiere hasta cerrar la matriz (TASK.md T-701); el riesgo de 4.57.6
+  queda documentado en `SECURITY.md` con fecha de revisión.
+- **Deriva documental alineada.** Inventario de scripts 01→15 en `README.md`,
+  `PLAN.md`, `ARCHITECTURE.md` y `docs/STATUS.md` (antes 01→13); conteos de
+  ADR (28) y tests (34) verificados contra el árbol; ADR-0027 pasa a
+  `Accepted`; comentario obsoleto de `configs/matrix_real.yaml` sobre la cadena
+  C1 por trial corregido (`trial_pipeline_payloads` ya existe).
+- **Verificación.** `ruff check .` y `ruff format --check .` limpios;
+  `14_audit_deps.py` `ok: true` (8 avisos permitidos, 0 inesperados);
+  `01_prepare_data.py --check` y `06_update_tracking.py --check` en exit 0;
+  **suite completa: 458 pruebas en verde, cobertura 89.21 %, 11 min 47 s**
+  (tras `6bc2223`, con la retención de tmp nueva; ninguna prueba marcada
+  `skip` por cuota de disco).
+
 ## Verificación
 
 ```bash
@@ -529,6 +575,9 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+> Nota: si `/tmp` es un tmpfs pequeño, usa `uv run pytest --basetemp=$PWD/.venv/pytest-tmp`
+> para no llenarlo (la retención ya está limitada a fallos en `pyproject.toml`).
 
 Pipeline sintético de extremo a extremo (modelo real desde caché):
 

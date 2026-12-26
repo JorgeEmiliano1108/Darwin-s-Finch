@@ -141,7 +141,7 @@ El árbol completo, con cada módulo de `src/darwin_ann/`, vive en
 ```text
 configs/       Configuración por experimento (herencia con defaults:)
 docs/          STATUS, CONTEXT, DATASET, ADR, gobernanza
-scripts/       Orquestación fina (01 datos → 13 reportes)
+scripts/       Orquestación fina (01 datos → 15 reportes)
 src/darwin_ann/  Paquete instalable darwin_ann
 tests/         Suite de contrato por módulo
 uv.lock        Resolución reproducible con hashes
