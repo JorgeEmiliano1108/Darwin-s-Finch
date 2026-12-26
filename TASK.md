@@ -60,6 +60,12 @@ Cerradas también por evidencia, no por fase:
   - Archivos: `src/darwin_ann/evaluation.py`, `model.py`, `training.py`, `c1.py`, `__init__.py`.
   - Evidencia: 195 pruebas verdes; grafo de imports acíclico a nivel de módulo.
 
+- [ ] **T-007 · Migrar `transformers` a 5.x y cerrar los avisos aceptados** `AFK` · depende: T-701
+  - Depende de: T-701. Los 33 manifiestos de trials ya ejecutados comparten `requirements_lock_sha256 = b39ed320…`; cambiar el lock en medio de la matriz rompería la comparación pre-registrada entre los 14 trials existentes y los 36 restantes.
+  - Aceptación: `transformers` 5.x en `pyproject.toml`, `uv.lock` y `requirements.lock` regenerados (ADR-0013), subconjunto de tests de carga/tokenización/inferencia con el checkpoint real de DNABERT-2 en verde (código remoto), `scripts/14_audit_deps.py` sin avisos de `transformers` o allowlist reducida a los que sigan vigentes, `SECURITY.md` y `security/audit-allowlist.json` actualizados, suite completa verde.
+  - Archivos: `pyproject.toml`, `uv.lock`, `requirements.lock`, `security/audit-allowlist.json`, `SECURITY.md`.
+  - Evidencia: pendiente. Mientras tanto, los avisos de la rama 4.x (incluido `GHSA-p9cj-vqc4-6qf6`, fix 5.25.0) viven en la allowlist fechada con revisión 2027-01-31; si `5.x` rompe el código remoto de DNABERT-2, revertir y documentar la incompatibilidad con evidencia reproducible.
+
 ---
 
 ## 3. E1 · Datos reales y evaluación anti-leakage
@@ -337,3 +343,4 @@ biológicos: H1–H3 siguen en `N/E`.
 | 2026-12-22 | T-708: la homeóstasis congela sus estadísticas en evaluación (ADR-0026); C1.1-V2 reconstruido (AUC 0.6424, ΔAUC 0.1223, sanidad superada), C1.2 y C1.3 reevaluados. Los manifiestos heredados con campos mock retirados siguen cargando (`model_config_from_payload`). T-701 queda como etapa 1 de 50 trials con presupuesto solo medido. |
 | 2026-12-21 | T-707: la suite usa el checkpoint real de DNABERT-2 en todas las pruebas (ADR-0025); se retiran el modelo y el tokenizer mock de `src/`, las configs pasan a `*_synthetic.yaml` y CI ejecuta la suite completa. 439 pruebas, cobertura 89.10 %, 10 min 46 s. |
 | 2026-12-20 | Cierre de T-706: C1.2 cableado con TDD (seam `extract_features` mock/HF con tuplas del código remoto cubierto en la lane `slow`, `selective_tta_batch` por ejemplo, detector ajustado en validación vía `scripts/05 --adapt`). C1.2 real sobre C1.1 no cambia ΔAUC (−0.0672) ni supera la sanidad. Las cuatro variantes están medidas con IC agrupados; veredicto provisional: ninguna apoya H1/H2 a escala tracer. 449 pruebas rápidas, 1 slow, cobertura 89.25 %. |
+| 2026-12-25 | Mantenimiento: `aggregates.json` con `force=True` para reanudar la matriz parcial (T-701); retención de tmp de pytest limitada a fallos (el tmpfs de 7.7 GB se llenaba); 2 avisos nuevos de `uv audit` (`GHSA-p9cj-vqc4-6qf6`, `GHSA-rr9w-vmjp-9cg9`) evaluados y añadidos a la allowlist fechada; deriva documental alineada (scripts 01→15, ADR-0027 aceptado); migración a `transformers` 5.x diferida como T-007 hasta cerrar T-701 por coherencia de `requirements_lock_sha256`. |

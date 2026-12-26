@@ -65,6 +65,15 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
   regeneró `requirements.lock`; la auditoría pasó de 41 a **11 avisos**, todos
   de `transformers` 4.x (documentados abajo). El pipeline real de DNABERT-2
   se re-ejecutó después del cambio y pasó.
+- Estado del 2026-12-25: `uv audit` publicó 2 avisos nuevos que rompían la
+  auditoría (`unexpected: 2`); ambos evaluados con motivo y fecha en la
+  allowlist → **8 avisos permitidos, 0 inesperados**:
+  `GHSA-p9cj-vqc4-6qf6` (bypass del pin de modelos en `transformers serve`;
+  el pipeline no expone endpoints; revisión 2027-01-31) y
+  `GHSA-rr9w-vmjp-9cg9` (`pillow`/`ImageMath`, no usado; dev-only vía
+  matplotlib; revisión 2027-03-25). La migración a `transformers` 5.x queda
+  como T-007, diferida hasta cerrar T-701 para no cambiar
+  `requirements_lock_sha256` en medio de la matriz pre-registrada.
 - Dependabot propone actualizaciones semanales de Python/uv y de GitHub
   Actions.
 
@@ -72,12 +81,15 @@ manipulación de artefactos, no aislar código malicioso con sandboxing.
 
 `transformers==4.57.6` acumula avisos conocidos cuyas versiones corregidas
 están en la rama 5.x (por ejemplo `PYSEC-2026-2288`, `-2289`, `-2290`,
-`-3929`, `-4174` y `PYSEC-2025-217`). Actualizar a 5.x es un cambio mayor que
-puede romper el código remoto de DNABERT-2; se acepta el riesgo mientras el
-pipeline no use las rutas afectadas (`Trainer`, LightGlue, generación
-personalizada, `save_pretrained` con plantillas no confiables) y el pipeline
-real siga verde. La actualización se hará en una slice dedicada con evidencia del
-modelo real.
+`-3929`, `-4174`, `GHSA-p9cj-vqc4-6qf6` y `PYSEC-2025-217`). Actualizar a 5.x
+es un cambio mayor que puede romper el código remoto de DNABERT-2; se acepta el
+riesgo mientras el pipeline no use las rutas afectadas (`Trainer`, LightGlue,
+generación personalizada, `save_pretrained` con plantillas no confiables,
+`transformers serve`) y el pipeline real siga verde. La migración es T-007 y
+está diferida hasta cerrar T-701: cambiar `requirements.lock` en medio de la
+matriz pre-registrada separaría el entorno de los 14 trials ya ejecutados del
+de los 36 restantes (los manifiestos registran el hash del lock como
+procedencia).
 
 `fsspec` se mantiene porque `huggingface-hub` lo requiere; se fijó en
 `2026.9.0`, que no tiene avisos conocidos en el lock actual.

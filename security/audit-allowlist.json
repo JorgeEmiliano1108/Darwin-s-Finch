@@ -39,6 +39,18 @@
       "advisory": "PYSEC-2026-4174",
       "reason": "Aviso sin resumen publicado y sin versión corregida; se mantiene bajo la mitigación de revisión fijada hasta la próxima revisión.",
       "review_by": "2027-03-31"
+    },
+    {
+      "package": "transformers",
+      "advisory": "GHSA-p9cj-vqc4-6qf6",
+      "reason": "Bypass del pin de modelos en el comando `serve` (handlers /load_model y /v1/audio/transcriptions); el pipeline nunca ejecuta `transformers serve` ni expone endpoints. Arreglado solo en 5.25.0+: la migración a 5.x se difiere hasta después de T-701 para no cambiar requirements.lock en medio de la matriz (los 33 manifiestos de trials comparten el hash b39ed320…).",
+      "review_by": "2027-01-31"
+    },
+    {
+      "package": "pillow",
+      "advisory": "GHSA-rr9w-vmjp-9cg9",
+      "reason": "División/módulo en ImageMath puede provocar excepción de hardware; el pipeline no usa ImageMath.eval. Dev-only vía matplotlib (figuras y smoke test de GenoArmory) y sin versión corregida publicada (afecta hasta 13.0.0, la última).",
+      "review_by": "2027-03-25"
     }
   ]
 }
